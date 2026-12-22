@@ -122,6 +122,7 @@ fi
 step "Uninstall"
 backups=$("$kauri" backups disk | grep -cE '\b[0-9a-f]{32}\b')
 before=$(target_files)
+cp "$kauri" ./kauri-alone.exe
 remove
 [ ! -e "$kauri" ] || fail "$kauri is still there"
 if [ -d /run/systemd/system ]; then
@@ -131,6 +132,12 @@ elif [[ "$new" = *.msi ]]; then
 fi
 [ "$before" = "$(target_files)" ] || fail "uninstalling changed the backups"
 [ -s "$state/disk.secret" ] || fail "uninstalling deleted the recovery key"
+
+step "Restore with only the recovery kit"
+./kauri-alone.exe restore --kit kit.txt | grep "$first" || fail "the backup isn't listed"
+./kauri-alone.exe restore --kit kit.txt "$first" from-kit
+[ "$(cat from-kit/file.txt)" = "keep me" ] || fail "the restored file is different"
+[ "$before" = "$(target_files)" ] || fail "restoring changed the backups"
 
 step "Install again"
 install "$new"

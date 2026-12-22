@@ -53,9 +53,9 @@ Use an ID from the list, and a folder that doesn't exist yet:
 kauri restore test BACKUP-ID RESTORE-FOLDER
 ```
 
-Compare the restored files with the originals. Then follow **To restore without
-Kauri** in the recovery kit, if possible on another computer. That matters most:
-your backups must never depend on Kauri.
+Compare the restored files with the originals. Then follow the recovery kit, if
+possible on another computer: first **To restore with Kauri**, then **To restore
+without Kauri**. The second matters most: your backups must never depend on Kauri.
 
 ## 4. Try to break it
 

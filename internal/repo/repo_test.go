@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -494,5 +495,37 @@ func TestTargetHoldsNoPlaintext(t *testing.T) {
 		if bytes.Contains([]byte(e.data), marker) || bytes.Contains([]byte(p), marker) {
 			t.Errorf("%s contains plaintext", p)
 		}
+	}
+}
+
+// A read-only repository may be the last copy of someone's files.
+func TestReadOnly(t *testing.T) {
+	ctx := context.Background()
+	cfg, id := createRepo(t)
+	src := sourceTree(t)
+	made := backup(t, openRepo(t, cfg, id), src)
+	before := readTree(t, cfg.Path)
+
+	cfg.ReadOnly, cfg.StateDir = true, t.TempDir()
+	r, err := repo.Open(ctx, cfg, id, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(src, "new.txt"), []byte("new"))
+	if _, err := r.Backup(ctx, src, repo.BackupOptions{}); err == nil {
+		t.Error("a backup to a read-only repository reported success")
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	if err := r.Restore(ctx, made.ID, dest, repo.RestoreOptions{}); err != nil {
+		t.Errorf("Restore: %v", err)
+	}
+	if list, err := r.Backups(ctx); err != nil || len(list) != 1 {
+		t.Errorf("Backups = %+v, %v, want one", list, err)
+	}
+	if err := r.Close(ctx); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	if after := readTree(t, cfg.Path); !reflect.DeepEqual(before, after) {
+		t.Errorf("the repository changed: it had %d files and folders, and now has %d", len(before), len(after))
 	}
 }

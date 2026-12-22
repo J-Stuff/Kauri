@@ -714,17 +714,19 @@ func (a *Agent) open(ctx context.Context, r Repository, sec secrets, use string)
 func (a *Agent) config(r Repository, sec secrets, use string) repo.Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	cfg := repo.Config{
-		Path:     r.Target.Path,
-		StateDir: filepath.Join(a.dir, "cache", use),
-		Computer: a.state.Computer,
-	}
-	if t := r.Target.S3; t != nil {
+	cfg := repoConfig(r.Target, sec.Credentials, filepath.Join(a.dir, "cache", use))
+	cfg.Computer = a.state.Computer
+	return cfg
+}
+
+func repoConfig(target Target, cred Credentials, stateDir string) repo.Config {
+	cfg := repo.Config{Path: target.Path, StateDir: stateDir}
+	if t := target.S3; t != nil {
 		cfg.S3 = &repo.S3{
 			Endpoint: t.Endpoint, Bucket: t.Bucket, Prefix: t.Prefix, Region: t.Region,
 			RootCA:    []byte(t.RootCA),
-			AccessKey: repo.NewSecret(sec.S3AccessKey),
-			SecretKey: repo.NewSecret(sec.S3SecretKey),
+			AccessKey: repo.NewSecret(cred.S3AccessKey),
+			SecretKey: repo.NewSecret(cred.S3SecretKey),
 		}
 	}
 	return cfg

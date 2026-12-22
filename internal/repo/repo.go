@@ -75,6 +75,9 @@ type Config struct {
 	// with the same name, so keep it when the computer is renamed. Empty means
 	// the host name.
 	Computer string
+
+	// ReadOnly makes everything that would change the repository fail.
+	ReadOnly bool
 }
 
 // Repo is an open repository. After ErrTargetNotResponding, or ErrTargetMissing
@@ -214,7 +217,7 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 		return nil, "", err
 	}
 	err = kopia.Connect(ctx, configFile, st, key.Reveal(), &kopia.ConnectOptions{
-		ClientOptions: kopia.ClientOptions{Hostname: host, Username: userName},
+		ClientOptions: kopia.ClientOptions{Hostname: host, Username: userName, ReadOnly: cfg.ReadOnly},
 		CachingOptions: content.CachingOptions{
 			CacheDirectory:         filepath.Join(stateDir, id+".cache"),
 			ContentCacheSizeBytes:  100 << 20,

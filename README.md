@@ -87,6 +87,17 @@ to your backups, and the commands to restore them without Kauri. Kauri won't use
 a repository until you have typed part of the key back from your saved copy.
 `kauri help` lists every command.
 
+If a computer is lost, its kit is enough to restore on another one, without
+setting anything up there. The first command lists the backups:
+
+```sh
+sudo ./kauri restore --kit recovery-kit.txt
+sudo ./kauri restore --kit recovery-kit.txt BACKUP-ID ~/restored
+```
+
+Add `--path FOLDER` if the backup disk has another drive letter or mount point.
+This never changes anything on the backup disk.
+
 A desktop GUI is planned.
 
 ## Build and test

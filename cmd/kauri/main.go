@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -70,6 +71,13 @@ prompt opened with "Run as administrator".
   kauri backup JOB                              run a job now
   kauri backups REPO                            list the backups in a repository
   kauri restore REPO BACKUP-ID FOLDER [--overwrite]
+
+  kauri restore --kit FILE [<target>]           list the backups with only a kit
+  kauri restore --kit FILE [<target>] BACKUP-ID FOLDER [--overwrite]
+
+    With --kit, all you need is a recovery kit: this works on any computer, without
+    the service. Give a <target> if the backups aren't where the kit says, such as
+    when the disk has another drive letter or mount point.
 
   kauri service run [--state FOLDER]            run the background service
   kauri version
@@ -135,8 +143,9 @@ func newOptions() *options {
 	return o
 }
 
-// parse returns exactly n arguments. Flags can come before or after them.
-func (o *options) parse(args []string, n int) ([]string, error) {
+// parse returns the arguments, and checks that there are n of them or as many as
+// one of the others. Flags can come before or after them.
+func (o *options) parse(args []string, n int, others ...int) ([]string, error) {
 	var found []string
 	for {
 		if err := o.Parse(args); err != nil {
@@ -147,7 +156,7 @@ func (o *options) parse(args []string, n int) ([]string, error) {
 		}
 		found, args = append(found, o.Arg(0)), o.Args()[1:]
 	}
-	if len(found) != n {
+	if len(found) != n && !slices.Contains(others, len(found)) {
 		return nil, errUsage
 	}
 	return found, nil
@@ -159,19 +168,33 @@ type caller[Req, Resp any] interface {
 }
 
 // call asks the service for something. Ctrl+C cancels it.
-func call[Req, Resp any](o *options, e caller[Req, Resp], req Req) (Resp, error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	resp, err := e.Call(ctx, api.NewClient(o.address), req)
-	switch {
-	case ctx.Err() != nil:
-		err = errors.New("cancelled")
-	case errors.Is(err, fs.ErrPermission) && runtime.GOOS == "windows":
-		err = errors.New(`this needs administrator rights: open a prompt with "Run as administrator"`)
-	case errors.Is(err, fs.ErrPermission):
-		err = errors.New("this needs administrator rights: use sudo")
+func call[Req, Resp any](o *options, e caller[Req, Resp], req Req) (resp Resp, err error) {
+	err = cancellable(func(ctx context.Context) error {
+		resp, err = e.Call(ctx, api.NewClient(o.address), req)
+		return err
+	})
+	if errors.Is(err, fs.ErrPermission) {
+		err = errNotAdmin()
 	}
 	return resp, err
+}
+
+// cancellable runs something that Ctrl+C cancels.
+func cancellable(do func(context.Context) error) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := do(ctx)
+	if ctx.Err() != nil {
+		return errors.New("cancelled")
+	}
+	return err
+}
+
+func errNotAdmin() error {
+	if runtime.GOOS == "windows" {
+		return errors.New(`this needs administrator rights: open a prompt with "Run as administrator"`)
+	}
+	return errors.New("this needs administrator rights: use sudo")
 }
 
 // packageVersion is set by packaging/build.sh.

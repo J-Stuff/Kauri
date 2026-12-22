@@ -24,6 +24,8 @@ func defaultStateDir() (string, error) {
 	return filepath.Join(base, "Kauri"), err
 }
 
+func isAdmin() bool { return windows.GetCurrentProcessToken().IsElevated() }
+
 // runService runs until Windows, or Ctrl+C in a prompt, asks it to stop. As a
 // Windows service it logs to the Application event log.
 func runService(serve func(ctx context.Context, ready func()) error) error {

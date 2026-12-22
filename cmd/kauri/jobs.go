@@ -16,6 +16,7 @@ import (
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
+	"github.com/j-stuff/kauri/internal/repo"
 )
 
 func jobSet(args []string) error {
@@ -141,6 +142,10 @@ func backups(args []string) error {
 	if err != nil {
 		return err
 	}
+	return printBackups(list)
+}
+
+func printBackups(list []repo.Backup) error {
 	w := newTable()
 	fmt.Fprintln(w, "DATE\tFOLDER\tFILES\tSIZE\tBACKUP ID")
 	for _, b := range list {
@@ -155,10 +160,16 @@ func backups(args []string) error {
 
 func restore(args []string) error {
 	o := newOptions()
-	overwrite := o.Bool("overwrite", false, "")
-	names, err := o.parse(args, 3)
+	overwrite, kitFile, target := o.Bool("overwrite", false, ""), o.String("kit", "", ""), o.target()
+	names, err := o.parse(args, 3, 2, 0)
 	if err != nil {
 		return err
+	}
+	if *kitFile != "" {
+		return restoreWithKit(*kitFile, target, names, *overwrite)
+	}
+	if len(names) != 3 || *target != (targetFlags{}) {
+		return errUsage
 	}
 	folder, err := filepath.Abs(names[2])
 	if err != nil {
