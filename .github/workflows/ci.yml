@@ -76,7 +76,7 @@ jobs:
             "https://github.com/kopia/kopia/releases/download/v0.23.1/$ARCHIVE"
           echo "$SHA256  $ARCHIVE" | sha256sum --check --strict -
           case "$ARCHIVE" in
-            *.zip) unzip -q "$ARCHIVE" ;;
+            *.zip) 7z x -y "$ARCHIVE" > /dev/null ;; # the Windows runner has no unzip
             *) tar -xzf "$ARCHIVE" ;;
           esac
           "./$BINARY" --version
