@@ -79,6 +79,9 @@ sudo ./kauri job set docs --repo disk --source ~/Documents \
     --exclude "*.tmp" --exclude "node_modules/"
 ```
 
+A folder that is left out is left out as a whole. To keep one file in it, leave out
+what it holds instead: `--exclude "/cache/*" --exclude "!/cache/keep.txt"`.
+
 The target folder must exist and be empty. The recovery kit holds the only key
 to your backups, and the commands to restore them without Kauri. Kauri won't use
 a repository until you have typed part of the key back from your saved copy.

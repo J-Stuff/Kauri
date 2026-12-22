@@ -308,3 +308,19 @@ func TestWarnsAboutTheSystemDisk(t *testing.T) {
 		}
 	}
 }
+
+// Windows and udev can take a moment to say what a new disk is.
+func TestKeepsTheDiskThatItCannotIdentify(t *testing.T) {
+	a, u := usbJob(t)
+	identify := a.volumes.identify
+	a.volumes.identify = func(string) (volume.Place, error) { return volume.Place{}, errors.New("not now") }
+	if _, err := a.RunJob(context.Background(), "j"); err != nil {
+		t.Fatal(err)
+	}
+	a.volumes.identify = identify
+	u.unplug()
+	u.plugInAt(filepath.Join(t.TempDir(), "F"))
+	if _, err := a.RunJob(context.Background(), "j"); err != nil {
+		t.Errorf("the disk was forgotten: %v", err)
+	}
+}

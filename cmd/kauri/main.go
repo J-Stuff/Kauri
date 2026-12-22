@@ -61,7 +61,9 @@ prompt opened with "Run as administrator".
       "*.tmp"    these files, in every folder
       "cache/"   every folder with this name
       "/cache"   only the one directly in the source folder
-      "!a.tmp"   but do back this up, after a pattern that leaves it out
+      "!a.tmp"   but do back this up, after a pattern that leaves it out. In a
+                 folder that is itself left out this does nothing: to keep one
+                 file of a folder, use "/cache/*" and then "!/cache/a.txt"
 
   kauri job remove NAME                         its backups stay
 

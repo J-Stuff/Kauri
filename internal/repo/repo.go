@@ -98,7 +98,7 @@ type Backup struct {
 	ProblemCount int
 	Problems     []Problem
 
-	// Live lists the folders that were read without the snapshot, because it
+	// Live lists the full paths of the folders that were read without the snapshot, because it
 	// doesn't have them. Only Backup sets it.
 	Live []string
 }
@@ -109,7 +109,7 @@ type Problem struct{ Path, Message string }
 // BackupOptions changes how a backup is made.
 type BackupOptions struct {
 	// RequireSnapshot fails the backup unless everything in it comes from a
-	// filesystem snapshot. On Windows it also makes one, with VSS.
+	// filesystem snapshot.
 	RequireSnapshot bool
 
 	// Snapshot is a snapshot of the source to read from. The caller releases it.
@@ -244,8 +244,7 @@ func (r *Repo) Close(ctx context.Context) error {
 // Backup backs up a folder. Files that can't be read don't stop the backup;
 // they are listed in the result's Problems.
 func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Backup, error) {
-	if opt.RequireSnapshot && opt.Snapshot == nil && runtime.GOOS != "windows" {
-		// Kopia ignores the setting on other systems instead of failing.
+	if opt.RequireSnapshot && opt.Snapshot == nil {
 		return Backup{}, ErrSnapshotUnsupported
 	}
 	if err := CheckExclude(opt.Exclude); err != nil {
@@ -261,9 +260,6 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	}
 	if err := CheckSource(resolved); err != nil {
 		return Backup{}, err
-	}
-	if opt.RequireSnapshot && opt.Snapshot == nil && onNetwork(resolved) {
-		return Backup{}, fmt.Errorf("%w: %s is on the network", ErrSnapshotUnsupported, source)
 	}
 	dir, err := localfs.Directory(resolved)
 	if err != nil {
@@ -305,7 +301,7 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 			}
 			if opt.RequireSnapshot && len(live.list) > 0 {
 				return fmt.Errorf("%w: it doesn't have these folders, which are on another file system: %s",
-					ErrSnapshotFailed, strings.Join(live.list, ", "))
+					ErrSnapshotFailed, strings.Join(live.paths(source), ", "))
 			}
 		}
 		_, err = snapshot.SaveSnapshot(ctx, w, man)
@@ -315,10 +311,10 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		return kopia.WriteSession(ctx, r.rep, kopia.WriteSessionOptions{Purpose: "backup"}, write)
 	})
 	if err != nil {
-		return Backup{}, fmt.Errorf("backing up %s: %w", source, vssError(err))
+		return Backup{}, fmt.Errorf("backing up %s: %w", source, err)
 	}
 	b := toBackup(man)
-	b.Live = live.list
+	b.Live = live.paths(source)
 	return b, nil
 }
 
@@ -485,31 +481,7 @@ func backupPolicy(opt BackupOptions) *policy.Tree {
 		// unsupported types are sockets, pipes and devices, which hold no data.
 		p.ErrorHandlingPolicy.IgnoreUnknownTypes = policy.NewOptionalBool(false)
 	}
-	if opt.RequireSnapshot {
-		p.OSSnapshotPolicy.VolumeShadowCopy.Enable = policy.NewOSSnapshotMode(policy.OSSnapshotAlways)
-	}
 	return sourcePolicy(&p)
-}
-
-// onNetwork reports whether a path names a Windows file share.
-func onNetwork(path string) bool {
-	if rest, ok := strings.CutPrefix(path, `\\?\`); ok {
-		return strings.HasPrefix(strings.ToUpper(rest), `UNC\`)
-	}
-	return strings.HasPrefix(path, `\\`) && !strings.HasPrefix(path, `\\.\`)
-}
-
-// vssError recognizes Kopia's errors about VSS, which have no type of their own.
-func vssError(err error) error {
-	text := err.Error()
-	switch {
-	case !strings.Contains(text, "error creating OS file system snapshot"):
-		return err
-	// A network folder, or a file system such as FAT.
-	case strings.Contains(text, "volume not supported"), strings.Contains(text, "volume not found"):
-		return fmt.Errorf("%w: %w", ErrSnapshotUnsupported, err)
-	}
-	return fmt.Errorf("%w: %w", ErrSnapshotFailed, err)
 }
 
 func toBackup(m *snapshot.Manifest) Backup {

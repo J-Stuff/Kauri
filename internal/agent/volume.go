@@ -70,6 +70,7 @@ func (a *Agent) identify(r Repository) volume.Place {
 	p, err := a.volumes.identify(r.Target.Path)
 	if err != nil {
 		slog.Warn("can't tell which disk a repository is on", "repository", r.Name, "error", err)
+		return r.Place // what was known is better than nothing
 	}
 	return p
 }

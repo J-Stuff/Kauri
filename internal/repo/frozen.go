@@ -6,6 +6,7 @@ package repo
 import (
 	"context"
 	"path"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -36,6 +37,16 @@ func (l *liveFolders) add(rel string) {
 	if !slices.Contains(l.list, rel) {
 		l.list = append(l.list, rel)
 	}
+}
+
+// paths returns the full paths, for people to read.
+func (l *liveFolders) paths(source string) (list []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, rel := range l.list {
+		list = append(list, filepath.Join(source, filepath.FromSlash(rel)))
+	}
+	return list
 }
 
 func openFrozen(snap *volume.Snapshot, name string) (frozenDir, error) {

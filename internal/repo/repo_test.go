@@ -330,9 +330,6 @@ func TestCancelledBackupIsNotRecorded(t *testing.T) {
 
 func TestRequiredSnapshotIsNeverSilentlySkipped(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("supported on Windows")
-	}
 	cfg, id := createRepo(t)
 	r := openRepo(t, cfg, id)
 	_, err := r.Backup(context.Background(), sourceTree(t), repo.BackupOptions{RequireSnapshot: true})

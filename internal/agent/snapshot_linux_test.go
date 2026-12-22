@@ -110,8 +110,30 @@ func testRealSnapshot(t *testing.T, kind, disk string) {
 	checkNoSnapshots(t, journal, disk)
 
 	// A service that was killed leaves its snapshot behind.
-	if _, err := volume.TakeSnapshot(ctx, journal, source); err != nil {
+	snap, err := volume.TakeSnapshot(ctx, journal, source)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if kind == "btrfs" {
+		// Whoever may write to the disk can put a link in the snapshot's place.
+		if err := os.Rename(snap.Path, snap.Path+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(nested, snap.Path); err != nil {
+			t.Fatal(err)
+		}
+		if err := volume.CleanSnapshots(ctx, journal); err == nil {
+			t.Error("a link was taken for a snapshot")
+		}
+		if got, err := os.ReadFile(filepath.Join(nested, "g")); err != nil || string(got) != "nested" {
+			t.Fatalf("the subvolume that the link leads to has %q, %v", got, err)
+		}
+		if err := os.Remove(snap.Path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(snap.Path+".moved", snap.Path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if left := listSnapshots(t, journal, disk); len(left) == 0 {
 		t.Fatal("a snapshot in use isn't found, so the check above proves nothing")

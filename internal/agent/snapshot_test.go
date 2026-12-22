@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -165,23 +165,6 @@ func TestJobThatWantsNoSnapshot(t *testing.T) {
 	}
 }
 
-// Windows makes its snapshots in the repository layer. Elsewhere that says it
-// can't, which must be no different from a disk without snapshots.
-func TestSnapshotsFromTheRepositoryLayer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("covered by TestService")
-	}
-	s := newSnapshotJob(t)
-	s.a.takeSnapshot = nil
-	if res, file, err := s.run(t); err != nil || file != "live" || res.NoSnapshot == "" || res.Warning != "" {
-		t.Errorf("backed up %q with %+v, %v", file, res, err)
-	}
-	s.job.RequireSnapshot = true
-	if _, _, err := s.run(t); err == nil {
-		t.Error("a required snapshot was skipped")
-	}
-}
-
 // Nothing is wrong with the snapshot if the source is missing.
 func TestMissingSourceIsNotASnapshotProblem(t *testing.T) {
 	s := newSnapshotJob(t)
@@ -199,5 +182,23 @@ func TestLeftoverSnapshotsAreRemovedAtStart(t *testing.T) {
 	a.Run(ctx)
 	if !cleaned {
 		t.Error("nothing was cleaned up")
+	}
+}
+
+// Windows has no room for many shadow copies, and a service can run for months.
+func TestLeftoverSnapshotsAreRemovedBeforeABackup(t *testing.T) {
+	s := newSnapshotJob(t)
+	var steps []string
+	take := s.a.takeSnapshot
+	s.a.takeSnapshot = func(ctx context.Context, folder string) (*volume.Snapshot, error) {
+		steps = append(steps, "take")
+		return take(ctx, folder)
+	}
+	s.a.cleanSnapshots = func(context.Context) error { steps = append(steps, "clean"); return errors.New("busy") }
+	if _, file, err := s.run(t); err != nil || file != "frozen" {
+		t.Errorf("backed up %q, %v", file, err)
+	}
+	if want := []string{"clean", "take"}; !slices.Equal(steps, want) {
+		t.Errorf("did %q, want %q", steps, want)
 	}
 }

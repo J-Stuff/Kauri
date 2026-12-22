@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/j-stuff/kauri/internal/repo"
+	"github.com/j-stuff/kauri/internal/volume"
 	"golang.org/x/sys/windows"
 )
 
@@ -49,8 +50,16 @@ func TestVSSBacksUpFileLockedByAnotherProgram(t *testing.T) {
 		t.Errorf("live backup = %+v, want one problem and no files", live)
 	}
 
-	b, err := r.Backup(ctx, src, repo.BackupOptions{RequireSnapshot: true})
+	real, err := filepath.EvalSymlinks(src)
 	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := volume.TakeSnapshot(ctx, t.TempDir(), real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.Backup(ctx, src, repo.BackupOptions{Snapshot: snap, RequireSnapshot: true})
+	if err := errors.Join(err, snap.Release()); err != nil {
 		t.Fatal(err)
 	}
 	if b.ProblemCount != 0 || b.Source != src {
@@ -63,25 +72,5 @@ func TestVSSBacksUpFileLockedByAnotherProgram(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dest, "mail.pst"))
 	if err != nil || string(got) != "open in another program" {
 		t.Errorf("restored %q, %v", got, err)
-	}
-}
-
-// Windows can't make a snapshot of a folder on another computer, and a job
-// should get that answer before it tries.
-func TestVSSOfANetworkFolder(t *testing.T) {
-	if os.Getenv("KAURI_TEST_VSS") == "" {
-		t.Skip("KAURI_TEST_VSS is not set")
-	}
-	src := filepath.Join(t.TempDir(), "s")
-	write(t, filepath.Join(src, "f.txt"), []byte("x"))
-	share := `\\localhost\` + src[:1] + `$` + src[2:]
-	cfg, id := createRepo(t)
-	r := openRepo(t, cfg, id)
-	_, err := r.Backup(context.Background(), share, repo.BackupOptions{RequireSnapshot: true})
-	if !errors.Is(err, repo.ErrSnapshotUnsupported) {
-		t.Errorf("a snapshot of %s gives %v", share, err)
-	}
-	if b := backup(t, r, share); b.Files != 1 {
-		t.Errorf("without a snapshot: %+v", b)
 	}
 }

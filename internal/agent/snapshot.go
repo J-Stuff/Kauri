@@ -24,7 +24,7 @@ func (a *Agent) backUpFolder(ctx context.Context, opened *repo.Repo, job Job, so
 			res.fill(b)
 			return res, nil
 		}
-		none := errors.Is(err, volume.ErrNoSnapshots) || errors.Is(err, repo.ErrSnapshotUnsupported)
+		none := errors.Is(err, volume.ErrNoSnapshots)
 		if ctx.Err() != nil || job.RequireSnapshot || !none && !errors.Is(err, repo.ErrSnapshotFailed) {
 			return res, err
 		}
@@ -40,14 +40,6 @@ func (a *Agent) backUpFolder(ctx context.Context, opened *repo.Repo, job Job, so
 }
 
 func (a *Agent) fromSnapshot(ctx context.Context, opened *repo.Repo, job Job, source string, opt repo.BackupOptions, res *Result) (repo.Backup, error) {
-	if a.takeSnapshot == nil {
-		opt.RequireSnapshot = true
-		b, err := opened.Backup(ctx, source, opt)
-		if err == nil {
-			res.Snapshot = "vss"
-		}
-		return b, err
-	}
 	folder, err := filepath.EvalSymlinks(source)
 	if err != nil {
 		return repo.Backup{}, err
@@ -61,7 +53,7 @@ func (a *Agent) fromSnapshot(ctx context.Context, opened *repo.Repo, job Job, so
 	opt.Snapshot, opt.RequireSnapshot = snap, job.RequireSnapshot
 	b, err := opened.Backup(ctx, source, opt)
 	if left := snap.Release(); left != nil {
-		// The service tries again when it next starts.
+		// The service tries again before the next backup.
 		if err != nil {
 			return b, errors.Join(err, left)
 		}

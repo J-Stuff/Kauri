@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright The Kauri Authors
 
-package repo
+package volume
 
 import "testing"
 

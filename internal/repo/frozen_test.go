@@ -55,7 +55,7 @@ func TestBackupReadsFromTheSnapshot(t *testing.T) {
 	if b.Source != live {
 		t.Errorf("the backup is of %s, want %s", b.Source, live)
 	}
-	if want := []string{"docs/disk"}; !slices.Equal(b.Live, want) {
+	if want := []string{filepath.Join(live, "docs", "disk")}; !slices.Equal(b.Live, want) {
 		t.Errorf("read live: %q, want %q", b.Live, want)
 	}
 	dest := filepath.Join(t.TempDir(), "d")

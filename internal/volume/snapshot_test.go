@@ -14,7 +14,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const snapMounts = `22 1 253:0 / / rw - xfs /dev/mapper/vg-root rw
@@ -26,11 +28,14 @@ const snapMounts = `22 1 253:0 / / rw - xfs /dev/mapper/vg-root rw
 35 22 0:42 / /tank rw - zfs tank/data rw
 36 22 253:1 /srv /srv rw - ext4 /dev/mapper/vg-thin rw
 37 22 253:2 / /secret rw - ext4 /dev/mapper/luks-1 rw
+38 22 253:3 / /data rw - ext4 /dev/mapper/vg-data rw
+39 22 0:43 / /photos rw - zfs tank/my\040photos rw
 `
 
 // machine stands in for the commands and devices of a Linux computer.
 type machine struct {
 	t      *testing.T
+	mu     sync.Mutex // a command that hangs is left behind while others run
 	calls  []string
 	fail   map[string]error  // by the start of a command
 	lvs    map[string]string // LVM's answer for a volume
@@ -38,6 +43,7 @@ type machine struct {
 	have   []string // the snapshots that exist
 	mounts mounts
 	origin string // of the LVM snapshot
+	hang   string // the start of a command that never ends
 }
 
 func newMachine(t *testing.T) (*machine, *snapshots) {
@@ -50,8 +56,9 @@ func newMachine(t *testing.T) (*machine, *snapshots) {
 		fail:   map[string]error{},
 		inodes: map[string]uint64{"/home": 256, "/home/me": 300, "/bound": 301},
 		lvs: map[string]string{
-			"/dev/mapper/vg-root": `{"report":[{"lv":[{"vg_name":"vg","lv_name":"root","lv_size":"1000000","pool_lv":"","vg_free":"50000"}]}],"log":[]}`,
-			"/dev/mapper/vg-thin": `{"report":[{"lv":[{"vg_name":"vg","lv_name":"thin","lv_size":"1000000","pool_lv":"pool","vg_free":"0"}]}]}`,
+			"/dev/mapper/vg-root": `{"report":[{"lv":[{"vg_name":"vg","lv_name":"root","lv_size":"34359738368","lv_layout":"linear","vg_free":"4194304"}]}],"log":[]}`,
+			"/dev/mapper/vg-data": `{"report":[{"lv":[{"vg_name":"vg","lv_name":"data","lv_size":"34359738368","lv_layout":"cache","vg_free":"99999547392"}]}]}`,
+			"/dev/mapper/vg-thin": `{"report":[{"lv":[{"vg_name":"vg","lv_name":"thin","lv_size":"1000000","lv_layout":"thin,sparse","vg_free":"0"}]}]}`,
 		},
 	}
 	var err error
@@ -61,7 +68,7 @@ func newMachine(t *testing.T) (*machine, *snapshots) {
 	return m, &snapshots{
 		dir:    filepath.Join(t.TempDir(), "snapshots"),
 		mounts: func() (mounts, error) { return slices.Clone(m.mounts), nil },
-		run:    m.run,
+		start:  m.run,
 		inode: func(p string) (uint64, error) {
 			if i := strings.Index(p, "/"+Prefix); i >= 0 {
 				if !slices.ContainsFunc(m.have, func(s string) bool { return strings.HasPrefix(p, s) }) {
@@ -76,12 +83,22 @@ func newMachine(t *testing.T) (*machine, *snapshots) {
 		isLVM: func(device string) bool { return strings.HasPrefix(device, "/dev/mapper/vg-") },
 		id:    func() string { return "1" },
 		pause: func() {},
+		limit: time.Minute,
+		destroy: func(parent, name string) error {
+			_, err := m.run(context.Background(), "destroy", parent+"/"+name)
+			return err
+		},
 	}
 }
 
 func (m *machine) run(_ context.Context, name string, args ...string) (string, error) {
 	line := name + " " + strings.Join(args, " ")
+	m.mu.Lock()
 	m.calls = append(m.calls, line)
+	m.mu.Unlock()
+	if m.hang != "" && strings.HasPrefix(line, m.hang) {
+		select {} // like a program that waits for a dead disk, which can't be stopped
+	}
 	for start, err := range m.fail {
 		if strings.HasPrefix(line, start) {
 			return "", err
@@ -106,7 +123,7 @@ func (m *machine) run(_ context.Context, name string, args ...string) (string, e
 		m.mounts = slices.DeleteFunc(m.mounts, func(o mount) bool { return o.point == last })
 	case strings.HasPrefix(line, "lvremove") && slices.ContainsFunc(m.mounts, func(o mount) bool { return o.name == "/dev/"+last }):
 		return "", errors.New("in use")
-	case strings.HasPrefix(line, "btrfs subvolume delete"), strings.HasPrefix(line, "zfs destroy"), strings.HasPrefix(line, "lvremove"):
+	case strings.HasPrefix(line, "destroy"), strings.HasPrefix(line, "zfs destroy"), strings.HasPrefix(line, "lvremove"):
 		gone(last)
 	case strings.HasPrefix(line, "zfs list"):
 		return strings.Join(m.have, "\n") + "\n", nil
@@ -141,9 +158,15 @@ func TestSnapshotOfEachKind(t *testing.T) {
 			"btrfs subvolume snapshot -r /home /home/" + Prefix + "1"},
 		{"/tank/a b", "zfs", "/tank/.zfs/snapshot/" + Prefix[1:] + "1/a b",
 			"zfs snapshot tank/data@" + Prefix[1:] + "1"},
-		// A tenth of the volume would be 100000, but there are 50000 left.
+		{"/photos", "zfs", "/photos/.zfs/snapshot/" + Prefix[1:] + "1",
+			"zfs snapshot tank/my photos@" + Prefix[1:] + "1"},
+		// A tenth of the volume would be more, but there is only 4 MB left.
 		{"/etc", "lvm", "DIR/" + Prefix + "1/etc",
-			"lvcreate --yes --snapshot --name " + Prefix[1:] + "1 --size 50000b vg/root"},
+			"lvcreate --yes --snapshot --name " + Prefix[1:] + "1 --size 4194304b vg/root"},
+		// A tenth is 3435973836.8 bytes, and LVM only takes whole sectors. This
+		// volume has a cache, which has a pool but isn't thin.
+		{"/data", "lvm", "DIR/" + Prefix + "1",
+			"lvcreate --yes --snapshot --name " + Prefix[1:] + "1 --size 3435973632b vg/data"},
 		// Part of the volume is mounted, and its snapshot is mounted whole.
 		{"/srv/www", "lvm", "DIR/" + Prefix + "1/srv/www",
 			"lvcreate --yes --snapshot --name " + Prefix[1:] + "1 --setactivationskip n vg/thin"},
@@ -264,7 +287,7 @@ func TestCleanRemovesLeftovers(t *testing.T) {
 		if _, err := s.take(context.Background(), source); err != nil {
 			t.Fatal(err)
 		}
-		m.fail["btrfs"], m.fail["zfs"], m.fail["lv"] = errors.New("busy"), errors.New("busy"), errors.New("busy")
+		m.fail["destroy"], m.fail["zfs"], m.fail["lv"] = errors.New("busy"), errors.New("busy"), errors.New("busy")
 		if err := s.clean(context.Background()); err == nil {
 			t.Errorf("%s: clean hides that it failed", source)
 		}
@@ -292,6 +315,7 @@ func TestCleanOnlyDeletesSnapshots(t *testing.T) {
 		`{"kind":"zfs","target":"tank/data@monday"}`,
 		`{"kind":"lvm","target":"vg/root"}`,
 		`{"kind":"lvm","target":"vg"}`,
+		`{"kind":"vss","target":"/home"}`,
 		`{"kind":"what","target":"/home/` + Prefix + `1"}`,
 		`{`,
 	} {
@@ -341,8 +365,193 @@ func TestFullLVMSnapshotIsNoticed(t *testing.T) {
 func TestNoRoomForLVMSnapshot(t *testing.T) {
 	t.Parallel()
 	m, s := newMachine(t)
-	m.lvs["/dev/mapper/vg-root"] = strings.Replace(m.lvs["/dev/mapper/vg-root"], `"50000"`, `"0"`, 1)
+	m.lvs["/dev/mapper/vg-root"] = strings.Replace(m.lvs["/dev/mapper/vg-root"], `"4194304"`, `"0"`, 1)
 	if _, err := s.take(context.Background(), "/etc"); !errors.Is(err, ErrNoSnapshots) || !strings.Contains(err.Error(), "vg") {
 		t.Errorf("err = %v, want ErrNoSnapshots with the volume group's name", err)
+	}
+}
+
+// A snapshot is in a folder that other users may own, and they could put a link
+// to something else in its place. The btrfs command follows links.
+func TestBtrfsSnapshotIsRemovedByItsOwnName(t *testing.T) {
+	t.Parallel()
+	m, s := newMachine(t)
+	snap, err := s.take(context.Background(), "/home/me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snap.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if m.did("btrfs subvolume delete") != "" || m.did("destroy") != "destroy /home/"+Prefix+"1" {
+		t.Errorf("ran %q", m.calls)
+	}
+}
+
+// The disk with the source is not the one with the repository.
+func TestSnapshotOnADiskThatIsGone(t *testing.T) {
+	t.Parallel()
+	m, s := newMachine(t)
+	snap, err := s.take(context.Background(), "/home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.have, m.inodes["/home"] = nil, 2
+	if err := snap.Release(); err == nil || errors.Is(err, ErrOffline) {
+		t.Errorf("err = %v, want one that doesn't say the repository is offline", err)
+	}
+	if left, _ := os.ReadDir(s.dir); len(left) != 1 {
+		t.Errorf("the record is gone, so the snapshot would stay: %v", left)
+	}
+}
+
+func TestCommandThatHangs(t *testing.T) {
+	t.Parallel()
+	for source, command := range map[string]string{"/etc": "lvs", "/tank": "zfs snapshot"} {
+		m, s := newMachine(t)
+		m.hang, s.limit = command, time.Millisecond
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.take(context.Background(), source)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s: err = %v, want one about the time", command, err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: still waiting", command)
+		}
+	}
+}
+
+const shadowID = "{0A1B2C3D-0000-1111-2222-333344445555}"
+
+// shadowMachine stands in for a Windows computer.
+func shadowMachine(t *testing.T) (have map[string]bool, s *snapshots) {
+	have = map[string]bool{"{FFFFFFFF-0000-1111-2222-333344445555}": true} // someone else's
+	n := 0
+	return have, &snapshots{
+		dir:   filepath.Join(t.TempDir(), "snapshots"),
+		id:    func() string { return "1" },
+		pause: func() {},
+		limit: time.Minute,
+		shadows: &shadows{
+			create: func(string) (string, error) {
+				if n++; n < 3 {
+					return "", errShadowBusy
+				}
+				have[shadowID] = true
+				return shadowID, nil
+			},
+			path:   func(id, folder string) (string, error) { return id + folder, nil },
+			exists: func(id string) (bool, error) { return have[id], nil },
+			remove: func(id string) error {
+				if !have[id] {
+					return errors.New("not found")
+				}
+				delete(have, id)
+				return nil
+			},
+		},
+	}
+}
+
+func TestShadowCopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	have, s := shadowMachine(t)
+	snap, err := s.take(ctx, `C:\docs`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Kind != "vss" || snap.Path != shadowID+`C:\docs` || snap.Live("a") != "" {
+		t.Errorf("snapshot = %+v", snap)
+	}
+	if err := snap.Check(ctx); err != nil {
+		t.Errorf("Check: %v", err)
+	}
+	if err := snap.Release(); err != nil || len(have) != 1 {
+		t.Errorf("Release: %v; left: %v", err, have)
+	}
+	if left, err := os.ReadDir(s.dir); err != nil || len(left) > 0 {
+		t.Errorf("records left: %v, %v", left, err)
+	}
+}
+
+// Windows drops a shadow copy that has no room left for changes to the disk.
+func TestShadowCopyThatWindowsRemoved(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	have, s := shadowMachine(t)
+	snap, err := s.take(ctx, `C:\docs`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(have, shadowID)
+	if err := snap.Check(ctx); err == nil {
+		t.Error("Check doesn't notice")
+	}
+	if err := snap.Release(); err != nil {
+		t.Errorf("Release: %v", err)
+	}
+}
+
+func TestLeftoverShadowCopyIsRemoved(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	have, s := shadowMachine(t)
+	if _, err := s.take(ctx, `C:\docs`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.clean(ctx); err != nil || len(have) != 1 {
+		t.Errorf("clean: %v; left: %v", err, have)
+	}
+}
+
+func TestShadowCopyFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	have, s := shadowMachine(t)
+	s.shadows.path = func(string, string) (string, error) { return "", errors.New("broken") }
+	if _, err := s.take(ctx, `C:\docs`); err == nil || errors.Is(err, ErrNoSnapshots) || len(have) != 1 {
+		t.Errorf("err = %v; left: %v", err, have)
+	}
+	_, s = shadowMachine(t)
+	s.shadows.create = func(string) (string, error) { return "", errShadowBusy }
+	if _, err := s.take(ctx, `C:\docs`); !errors.Is(err, errShadowBusy) {
+		t.Errorf("err = %v, want errShadowBusy in the end", err)
+	}
+	if _, err := s.take(ctx, `\\nas\docs`); !errors.Is(err, ErrNoSnapshots) {
+		t.Errorf("a network folder: %v, want ErrNoSnapshots", err)
+	}
+}
+
+// Without a record nobody would remove it after a crash.
+func TestShadowCopyWithoutARecordIsRemoved(t *testing.T) {
+	t.Parallel()
+	have, s := shadowMachine(t)
+	s.dir = filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(s.dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.take(context.Background(), `C:\docs`); err == nil || errors.Is(err, ErrNoSnapshots) || len(have) != 1 {
+		t.Errorf("err = %v; left: %v", err, have)
+	}
+}
+
+func TestCleanRefusesABadShadowCopyID(t *testing.T) {
+	t.Parallel()
+	have, s := shadowMachine(t)
+	have["/all"] = true
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "1.json"), []byte(`{"kind":"vss","target":"/all"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.clean(context.Background()); err == nil || !have["/all"] {
+		t.Errorf("err = %v; left: %v", err, have)
 	}
 }

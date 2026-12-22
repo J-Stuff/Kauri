@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -154,7 +153,6 @@ type Agent struct {
 	logins  logins
 	volumes volumes
 
-	// takeSnapshot is nil on Windows, where the repository layer does it.
 	takeSnapshot   func(ctx context.Context, folder string) (*volume.Snapshot, error)
 	cleanSnapshots func(context.Context) error
 
@@ -183,10 +181,8 @@ func New(dir string) (*Agent, error) {
 	}
 	snapshots := filepath.Join(dir, "snapshots")
 	a.cleanSnapshots = func(ctx context.Context) error { return volume.CleanSnapshots(ctx, snapshots) }
-	if runtime.GOOS != "windows" {
-		a.takeSnapshot = func(ctx context.Context, folder string) (*volume.Snapshot, error) {
-			return volume.TakeSnapshot(ctx, snapshots, folder)
-		}
+	a.takeSnapshot = func(ctx context.Context, folder string) (*volume.Snapshot, error) {
+		return volume.TakeSnapshot(ctx, snapshots, folder)
 	}
 	if s.Computer == "" && len(s.Repositories) > 0 { // from v0.1.0-beta.1
 		if err := a.update(func(*state) error { return nil }); err != nil {
@@ -481,6 +477,7 @@ func (a *Agent) runJob(ctx context.Context, name string, onlyDue bool) (Run, err
 	}
 	a.setRunning(name)
 	defer a.setRunning("")
+	a.removeLeftovers(ctx)
 
 	run := Run{Start: a.now()}
 	sources := job.Sources
@@ -629,9 +626,7 @@ func (a *Agent) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	if a.backing.take(ctx) == nil {
-		if err := a.cleanSnapshots(ctx); err != nil {
-			slog.Warn("a snapshot from an earlier backup is still there", "error", err)
-		}
+		a.removeLeftovers(ctx)
 		a.backing.release()
 	}
 	for ctx.Err() == nil {
@@ -640,6 +635,14 @@ func (a *Agent) Run(ctx context.Context) {
 		case <-tick.C:
 		case <-ctx.Done():
 		}
+	}
+}
+
+// removeLeftovers removes the snapshots of earlier backups. Take the turn for
+// backups first, or it removes the one that a backup is using.
+func (a *Agent) removeLeftovers(ctx context.Context) {
+	if err := a.cleanSnapshots(ctx); err != nil {
+		slog.Warn("a snapshot from an earlier backup is still there", "error", err)
 	}
 }
 

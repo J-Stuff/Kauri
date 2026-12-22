@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/j-stuff/kauri/internal/volume"
+	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/fs/ignorefs"
 	"github.com/kopia/kopia/fs/virtualfs"
 	"github.com/kopia/kopia/snapshot/policy"
@@ -24,10 +25,42 @@ import (
 func CheckExclude(patterns []string) error {
 	for _, p := range patterns {
 		if err := checkPattern(p); err != nil {
-			return fmt.Errorf("can't exclude %q: %w", p, err)
+			return fmt.Errorf("can't use the exclude pattern %q: %w", p, err)
+		}
+	}
+	for _, p := range patterns {
+		if dir := closedFolder(p, patterns); dir != "" {
+			return fmt.Errorf("can't use the exclude pattern %q: all of %s is left out, so nothing in it can be kept. Leave out %s/* instead",
+				p, dir, dir)
 		}
 	}
 	return nil
+}
+
+// closedFolder returns the folder that keeps a pattern with ! from doing anything,
+// because the patterns leave it out as a whole.
+func closedFolder(p string, patterns []string) string {
+	p, keep := strings.CutPrefix(strings.TrimSpace(p), "!")
+	if !keep {
+		return ""
+	}
+	parents := strings.Split(strings.Trim(p, "/"), "/")
+	parents = parents[:len(parents)-1]
+	if i := slices.IndexFunc(parents, func(s string) bool { return strings.ContainsAny(s, `*?[\`) }); i >= 0 {
+		parents = parents[:i] // these could be any folder
+	}
+	var children []fs.Entry
+	for _, name := range slices.Backward(parents) {
+		children = []fs.Entry{virtualfs.NewStaticDirectory(name, children)}
+	}
+	var dir fs.Entry = ignorefs.New(virtualfs.NewStaticDirectory("", children), sourcePolicy(excludePolicy(patterns)))
+	for i, name := range parents {
+		var err error
+		if dir, err = dir.(fs.Directory).Child(context.Background(), name); err != nil {
+			return "/" + strings.Join(parents[:i+1], "/")
+		}
+	}
+	return ""
 }
 
 func checkPattern(p string) error {
@@ -38,6 +71,13 @@ func checkPattern(p string) error {
 		return errors.New("it has more than one line")
 	case runtime.GOOS == "windows" && (strings.Contains(p, `\`) || filepath.VolumeName(p) != ""):
 		return errors.New("write it from the backed-up folder on, with / between folders")
+	}
+	path := strings.TrimPrefix(strings.TrimSpace(p), "!")
+	path = strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")
+	for _, name := range strings.Split(path, "/") {
+		if name == "" || name == "." || name == ".." {
+			return errors.New("it has an empty, . or .. folder in it, which never matches")
+		}
 	}
 	// Kopia only reads the patterns when it lists a folder.
 	dir := ignorefs.New(virtualfs.NewStaticDirectory("", nil), sourcePolicy(excludePolicy([]string{p})))

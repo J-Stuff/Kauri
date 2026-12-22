@@ -89,7 +89,29 @@ func TestCheckExclude(t *testing.T) {
 			t.Errorf("CheckExclude(%q) = %v", p, err)
 		}
 	}
-	bad := []string{"", "  ", "!", "/", "[ab"}
+	for _, list := range [][]string{
+		{"/cache/*", "!/cache/keep.txt"},
+		{"*", "!*/", "!/a/b.txt"},
+		{"*", "!/a/", "!/a/b.txt"},
+		{"!/a/b.txt"},
+		{"/a/*", "!/a/*/c.txt"},
+	} {
+		if err := repo.CheckExclude(list); err != nil {
+			t.Errorf("CheckExclude(%q) = %v", list, err)
+		}
+	}
+	// A folder that is left out isn't even opened, so nothing in it can be kept.
+	for _, list := range [][]string{
+		{"cache/", "!cache/keep.txt"},
+		{"!/cache/keep.txt", "/cache"},
+		{"*", "!/a/b.txt"},
+		{"/a/b", "!/a/b/c/*.txt"},
+	} {
+		if err := repo.CheckExclude(list); err == nil {
+			t.Errorf("CheckExclude(%q) allowed it", list)
+		}
+	}
+	bad := []string{"", "  ", "!", "/", "[ab", "./cache", "a/../b", "..", "a//b", "//a", "cache//", "!./a"}
 	if runtime.GOOS == "windows" {
 		bad = append(bad, `AppData\Local\Temp`) // \ doesn't separate folders here
 	}

@@ -5,6 +5,8 @@ package volume
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +31,7 @@ var ErrNoSnapshots = errors.New("snapshots aren't available here")
 
 // Snapshot is a folder as it was at one moment.
 type Snapshot struct {
-	Kind string // btrfs, lvm or zfs
+	Kind string // btrfs, lvm, zfs or vss
 	Path string // where the folder's files can be read
 
 	// Live returns the real path of something in the folder that the snapshot
@@ -52,8 +54,8 @@ func TakeSnapshot(ctx context.Context, dir, folder string) (*Snapshot, error) {
 	return s.take(ctx, folder)
 }
 
-// CleanSnapshots removes the snapshots that a crash has left. Call it before
-// making any.
+// CleanSnapshots removes the snapshots that a crash or a failed Release has left.
+// Never call it while one is in use.
 func CleanSnapshots(ctx context.Context, dir string) error {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -69,12 +71,16 @@ func CleanSnapshots(ctx context.Context, dir string) error {
 
 type snapshots struct {
 	dir    string
-	mounts func() (mounts, error)
-	run    func(ctx context.Context, name string, args ...string) (string, error)
-	inode  func(path string) (uint64, error)
-	isLVM  func(device string) bool
 	id     func() string
 	pause  func()
+	limit  time.Duration // for each command
+	mounts func() (mounts, error)
+	start  func(ctx context.Context, name string, args ...string) (string, error)
+	inode  func(path string) (uint64, error)
+	isLVM  func(device string) bool
+	// destroy removes a Btrfs subvolume, and must not follow a link with its name.
+	destroy func(parent, name string) error
+	shadows *shadows // only on Windows
 }
 
 // record is written before a snapshot is made, so that it can always be removed.
@@ -83,6 +89,17 @@ type record struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target"`           // what the system calls the snapshot
 	Origin string `json:"origin,omitempty"` // the logical volume it was made from
+}
+
+// commandLimit leaves time for a busy disk to write what's waiting.
+const commandLimit = 5 * time.Minute
+
+func pause() { time.Sleep(time.Second) }
+
+func randomID() string {
+	b := make([]byte, 8)
+	rand.Read(b) // never fails
+	return hex.EncodeToString(b)
 }
 
 const (
@@ -94,6 +111,9 @@ const (
 )
 
 func (s *snapshots) take(ctx context.Context, folder string) (*Snapshot, error) {
+	if s.shadows != nil {
+		return s.takeShadow(ctx, folder)
+	}
 	list, err := s.mounts()
 	if err != nil {
 		return nil, err
@@ -144,7 +164,7 @@ func (s *snapshots) take(ctx context.Context, folder string) (*Snapshot, error) 
 			return nil, err
 		}
 		create := []string{"lvcreate", "--yes", "--snapshot", "--name", name}
-		if v.Pool != "" {
+		if slices.Contains(strings.Split(v.Layout, ","), "thin") {
 			create = append(create, "--setactivationskip", "n")
 		} else {
 			// The space is for what changes on the real volume during the backup.
@@ -156,6 +176,7 @@ func (s *snapshots) take(ctx context.Context, folder string) (*Snapshot, error) 
 			if size = min(size/10, free); size <= 0 {
 				return nil, fmt.Errorf("%w: the volume group %s has no free space", ErrNoSnapshots, v.Group)
 			}
+			size -= size % 512 // LVM refuses part of a sector
 			create = append(create, "--size", strconv.FormatInt(size, 10)+"b")
 		}
 		options := "ro,nodev,noexec,nosuid"
@@ -187,11 +208,7 @@ func (s *snapshots) take(ctx context.Context, folder string) (*Snapshot, error) 
 		}
 		return ""
 	}
-	snap.Release = func() error {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		return s.remove(ctx, r)
-	}
+	snap.Release = s.release(ctx, r)
 
 	if err := s.write(r); err != nil {
 		return nil, err
@@ -208,6 +225,49 @@ func (s *snapshots) take(ctx context.Context, folder string) (*Snapshot, error) 
 		return nil, errors.Join(err, snap.Release())
 	}
 	return snap, nil
+}
+
+// release returns a function that removes the snapshot, even if ctx is done.
+func (s *snapshots) release(ctx context.Context, r record) func() error {
+	return func() error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		return s.remove(ctx, r)
+	}
+}
+
+// within runs f, but not for longer than the limit. A program that waits for a
+// dead disk can't even be killed, so in the end f is left behind: only use what
+// it sets if within returns nil.
+func (s *snapshots) within(ctx context.Context, f func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, s.limit)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f(ctx) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	// It may still stop properly.
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		return fmt.Errorf("no answer from the system: %w", ctx.Err())
+	}
+}
+
+func (s *snapshots) run(ctx context.Context, name string, args ...string) (string, error) {
+	var out string
+	err := s.within(ctx, func(ctx context.Context) (err error) {
+		out, err = s.start(ctx, name, args...)
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	return out, nil
 }
 
 // point is the folder that an LVM snapshot is mounted on.
@@ -256,7 +316,10 @@ func (s *snapshots) clean(ctx context.Context) error {
 	return errors.Join(failed...)
 }
 
-var hexID = regexp.MustCompile(`^[0-9a-f]+$`)
+var (
+	hexID = regexp.MustCompile(`^[0-9a-f]+$`)
+	guid  = regexp.MustCompile(`^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$`)
+)
 
 // check makes sure that the record names a snapshot of Kauri's and nothing else.
 func (r record) check() error {
@@ -271,6 +334,8 @@ func (r record) check() error {
 	case "lvm":
 		group, volume, _ := strings.Cut(r.Target, "/")
 		ok = ok && group != "" && volume == name && r.Origin != ""
+	case "vss":
+		ok = ok && guid.MatchString(r.Target)
 	default:
 		ok = false
 	}
@@ -290,12 +355,14 @@ func (s *snapshots) remove(ctx context.Context, r record) error {
 	case "btrfs":
 		_, err = s.inode(r.Target)
 		if err == nil {
-			err = s.retry(ctx, "btrfs", "subvolume", "delete", r.Target)
+			err = s.retry(ctx, func(context.Context) error {
+				return s.destroy(path.Dir(r.Target), path.Base(r.Target))
+			})
 		} else if errors.Is(err, fs.ErrNotExist) {
 			// It's only gone if the disk is there.
 			var n uint64
 			if n, err = s.inode(path.Dir(r.Target)); err == nil && n != subvolumeInode {
-				err = ErrOffline
+				err = errors.New("its disk isn't connected")
 			}
 		}
 
@@ -303,12 +370,15 @@ func (s *snapshots) remove(ctx context.Context, r record) error {
 		dataset, _, _ := strings.Cut(r.Target, "@")
 		var out string
 		out, err = s.run(ctx, "zfs", "list", "-H", "-t", "snapshot", "-o", "name", dataset)
-		if err == nil && slices.Contains(strings.Fields(out), r.Target) {
-			err = s.retry(ctx, "zfs", "destroy", r.Target)
+		if err == nil && slices.Contains(strings.Split(out, "\n"), r.Target) {
+			err = s.retryRun(ctx, "zfs", "destroy", r.Target)
 		}
 
 	case "lvm":
 		err = s.removeLVM(ctx, r)
+
+	case "vss":
+		err = s.removeShadow(ctx, r)
 	}
 	if err != nil {
 		return fmt.Errorf("remove the snapshot %s: %w", r.Target, err)
@@ -322,7 +392,7 @@ func (s *snapshots) removeLVM(ctx context.Context, r record) error {
 		return err
 	}
 	if slices.ContainsFunc(list, func(m mount) bool { return m.point == s.point(r) }) {
-		if err := s.retry(ctx, "umount", s.point(r)); err != nil {
+		if err := s.retryRun(ctx, "umount", s.point(r)); err != nil {
 			return err
 		}
 	}
@@ -334,14 +404,14 @@ func (s *snapshots) removeLVM(ctx context.Context, r record) error {
 	if err != nil || v == nil {
 		return err
 	}
-	return s.retry(ctx, "lvremove", "--yes", r.Target)
+	return s.retryRun(ctx, "lvremove", "--yes", r.Target)
 }
 
-// retry runs a command that fails while something, such as a virus scanner, still
-// has a file open.
-func (s *snapshots) retry(ctx context.Context, name string, args ...string) error {
+// retry repeats what fails while something, such as a virus scanner, still has a
+// file open.
+func (s *snapshots) retry(ctx context.Context, f func(context.Context) error) error {
 	for i := 0; ; i++ {
-		_, err := s.run(ctx, name, args...)
+		err := s.within(ctx, f)
 		if err == nil || i == 4 || ctx.Err() != nil {
 			return err
 		}
@@ -349,11 +419,18 @@ func (s *snapshots) retry(ctx context.Context, name string, args ...string) erro
 	}
 }
 
+func (s *snapshots) retryRun(ctx context.Context, name string, args ...string) error {
+	return s.retry(ctx, func(ctx context.Context) error {
+		_, err := s.start(ctx, name, args...)
+		return err
+	})
+}
+
 type logicalVolume struct {
 	Group  string `json:"vg_name"`
 	Name   string `json:"lv_name"`
 	Size   string `json:"lv_size"`
-	Pool   string `json:"pool_lv"`
+	Layout string `json:"lv_layout"` // such as "linear" or "thin,sparse"
 	Free   string `json:"vg_free"`
 	Origin string `json:"origin"`
 	Attr   string `json:"lv_attr"`
@@ -362,7 +439,7 @@ type logicalVolume struct {
 // lvs lists a volume, or those in a volume group.
 func (s *snapshots) lvs(ctx context.Context, what string) ([]logicalVolume, error) {
 	out, err := s.run(ctx, "lvs", "--reportformat", "json", "--units", "b", "--nosuffix",
-		"-o", "vg_name,lv_name,lv_size,pool_lv,vg_free,origin,lv_attr", what)
+		"-o", "vg_name,lv_name,lv_size,lv_layout,vg_free,origin,lv_attr", what)
 	if err != nil {
 		return nil, err
 	}
