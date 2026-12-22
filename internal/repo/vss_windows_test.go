@@ -5,12 +5,13 @@ package repo_test
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/j-stuff/kauri/internal/repo"
+	"golang.org/x/sys/windows"
 )
 
 // TestVSSBacksUpFileLockedByAnotherProgram needs administrator rights. Set
@@ -23,16 +24,16 @@ func TestVSSBacksUpFileLockedByAnotherProgram(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "s")
 	locked := filepath.Join(src, "mail.pst")
 	write(t, locked, []byte("open in another program"))
-	name, err := syscall.UTF16PtrFromString(locked)
+	f, err := os.Open(locked)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Share mode 0: nobody else can open the file until it is closed.
-	h, err := syscall.CreateFile(name, syscall.GENERIC_READ, 0, nil, syscall.OPEN_EXISTING, 0, 0)
+	defer f.Close()
+	err = windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		0, math.MaxUint32, math.MaxUint32, &windows.Overlapped{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.CloseHandle(h)
 	if data, err := os.ReadFile(locked); err == nil {
 		t.Fatalf("the lock doesn't work: read %q", data)
 	} else {
