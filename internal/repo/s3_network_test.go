@@ -113,7 +113,10 @@ func TestS3SilentServerIsGivenUpOn(t *testing.T) {
 	ctx := context.Background()
 	s := s3ForTest(t)
 	direct, id := s.createRepo(t)
-	b := backup(t, openRepo(t, direct, id), sourceTree(t))
+	src := sourceTree(t)
+	setup := openRepo(t, direct, id)
+	backup(t, setup, src) // for Prune to delete
+	b := backup(t, setup, src)
 	big := randomTree(t, 1<<20)
 	for name, use := range map[string]func(*repo.Repo) error{
 		"Backup": func(r *repo.Repo) error {
@@ -123,6 +126,11 @@ func TestS3SilentServerIsGivenUpOn(t *testing.T) {
 		"Restore": func(r *repo.Repo) error {
 			return r.Restore(ctx, b.ID, filepath.Join(t.TempDir(), "d"), repo.RestoreOptions{})
 		},
+		"Prune": func(r *repo.Repo) error {
+			_, err := r.Prune(ctx, src, repo.Retention{Latest: 1})
+			return err
+		},
+		"Maintain": func(r *repo.Repo) error { return r.Maintain(ctx) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

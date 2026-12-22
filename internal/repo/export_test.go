@@ -3,8 +3,22 @@
 
 package repo
 
-import "time"
+import (
+	"context"
+	"time"
+)
+
+// CheckpointInterval lets a test get checkpoints from a short backup.
+var CheckpointInterval = &checkpointInterval
 
 // SetS3Limits shortens the waits for a server that doesn't answer. Call it
 // before any test runs.
 func SetS3Limits(d time.Duration) { s3CheckTimeout, s3StallLimit = d, d }
+
+// Guarded returns a context that Kopia can open the repository id with, which
+// only this package can do otherwise.
+func Guarded(ctx context.Context, id string) context.Context {
+	w := newWatch()
+	w.id = id
+	return withWatch(ctx, w)
+}

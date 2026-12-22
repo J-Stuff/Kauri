@@ -49,6 +49,9 @@ var (
 	ErrSnapshotUnsupported  = errors.New("filesystem snapshots are not supported on this system")
 )
 
+// KopiaVersion is the version of Kopia that writes the backups.
+const KopiaVersion = "v0.23.1"
+
 // userName is recorded as the owner of every backup, so that listings don't
 // depend on which account the service runs as.
 const userName = "kauri"
@@ -66,12 +69,12 @@ type Config struct {
 	StateDir string
 }
 
-// Repo is an open repository. After ErrTargetNotResponding it has to be closed
-// and opened again.
+// Repo is an open repository. After ErrTargetNotResponding, or ErrTargetMissing
+// while it was in use, it has to be closed and opened again.
 type Repo struct {
 	rep   kopia.Repository
 	host  string
-	watch *watch // nil for a folder
+	watch *watch
 }
 
 // Backup describes one completed backup.
@@ -151,11 +154,9 @@ func Open(ctx context.Context, cfg Config, id string, key recoverykey.Key) (*Rep
 	if found != id {
 		return nil, fmt.Errorf("%w: expected %q, found %q", ErrWrongRepository, id, found)
 	}
-	r := &Repo{}
-	if cfg.S3 != nil {
-		r.watch = newWatch()
-		ctx = withWatch(ctx, r.watch)
-	}
+	r := &Repo{watch: newWatch()}
+	r.watch.id = id
+	ctx = withWatch(ctx, r.watch)
 	err = r.watch.run(ctx, func(ctx context.Context) error {
 		r.rep, r.host, err = connect(ctx, cfg, id, key)
 		return err
@@ -213,10 +214,8 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 
 // Close releases the repository.
 func (r *Repo) Close(ctx context.Context) error {
-	if r.watch != nil {
-		// Kopia waits for its log uploads here, and they ignore ctx.
-		defer context.AfterFunc(ctx, func() { r.watch.kill(ctx.Err()) })()
-	}
+	// Kopia waits for its log uploads here, and they ignore ctx.
+	defer context.AfterFunc(ctx, func() { r.watch.kill(ctx.Err()) })()
 	return r.watch.run(ctx, r.rep.Close)
 }
 
@@ -235,6 +234,9 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	if err != nil {
 		return Backup{}, err
 	}
+	if err := CheckSource(resolved); err != nil {
+		return Backup{}, err
+	}
 	dir, err := localfs.Directory(resolved)
 	if err != nil {
 		return Backup{}, err
@@ -247,7 +249,8 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		if err != nil {
 			return err
 		}
-		u := upload.NewUploader(w)
+		u := upload.NewUploader(keepBackups{w})
+		u.CheckpointInterval = checkpointInterval
 		// Kopia would otherwise skip files named by any .kopiaignore.
 		u.DisableIgnoreRules = true
 		defer context.AfterFunc(ctx, u.Cancel)()

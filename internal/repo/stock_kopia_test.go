@@ -40,10 +40,7 @@ func TestStockKopiaRestoresKauriBackupFromS3(t *testing.T) {
 // tool, which finds the repository with the connect arguments.
 func stockKopiaRestores(t *testing.T, cfg repo.Config, id string, env []string, connect ...string) {
 	t.Helper()
-	tool := os.Getenv("KAURI_STOCK_KOPIA")
-	if tool == "" {
-		t.Skip("KAURI_STOCK_KOPIA is not set")
-	}
+	kopia := stockKopia(t, env, connect...)
 	ctx := context.Background()
 	src := sourceTree(t)
 	r, err := repo.Open(ctx, cfg, id, testKey)
@@ -55,6 +52,38 @@ func stockKopiaRestores(t *testing.T, cfg repo.Config, id string, env []string, 
 		t.Fatal(err)
 	}
 
+	if list := kopia("snapshot", "list", "--all", "--show-identical"); !strings.Contains(list, src) {
+		t.Errorf("kopia doesn't list the backup of %s:\n%s", src, list)
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	kopia("snapshot", "restore", b.ID, dest)
+	assertSameTree(t, src, dest)
+	kopia("snapshot", "verify", "--verify-files-percent=100")
+}
+
+func TestStockKopiaRestoresAfterPruneAndMaintenance(t *testing.T) {
+	t.Parallel()
+	cfg, id, src, kept := prunedRepo(t)
+	kopia := stockKopia(t, nil, "filesystem", "--path="+cfg.Path)
+	if err := openRepo(t, cfg, id).Maintain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reclaim(t, cfg, id)
+
+	dest := filepath.Join(t.TempDir(), "restored")
+	kopia("snapshot", "restore", kept.ID, dest)
+	assertSameTree(t, src, dest)
+	kopia("snapshot", "verify", "--verify-files-percent=100")
+}
+
+// stockKopia connects the official tool to a repository that already exists,
+// and returns a function that runs it.
+func stockKopia(t *testing.T, env []string, connect ...string) func(args ...string) string {
+	t.Helper()
+	tool := os.Getenv("KAURI_STOCK_KOPIA")
+	if tool == "" {
+		t.Skip("KAURI_STOCK_KOPIA is not set")
+	}
 	state := t.TempDir()
 	kopia := func(args ...string) string {
 		t.Helper()
@@ -71,11 +100,5 @@ func stockKopiaRestores(t *testing.T, cfg repo.Config, id string, env []string, 
 		return string(out)
 	}
 	kopia(append([]string{"repository", "connect"}, connect...)...)
-	if list := kopia("snapshot", "list", "--all", "--show-identical"); !strings.Contains(list, src) {
-		t.Errorf("kopia doesn't list the backup of %s:\n%s", src, list)
-	}
-	dest := filepath.Join(t.TempDir(), "restored")
-	kopia("snapshot", "restore", b.ID, dest)
-	assertSameTree(t, src, dest)
-	kopia("snapshot", "verify", "--verify-files-percent=100")
+	return kopia
 }

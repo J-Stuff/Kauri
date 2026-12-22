@@ -15,16 +15,17 @@ import (
 	"github.com/kopia/kopia/repo/blob/s3"
 )
 
-// watch gives up on S3 storage that has stopped working. Kopia doesn't: it
-// waits without limit for a server that never answers, and retries failed
-// listings for ever.
+// watch gives up on storage that has stopped working. Kopia doesn't: it waits
+// without limit for a server that never answers, and retries failed listings for
+// ever. For a folder, guardedFolder decides when to give up.
 //
-// Storage counts as working while bytes move or requests are answered, however
+// S3 storage counts as working while bytes move or requests are answered, however
 // slowly. After s3StallLimit without that, everything using it is cancelled and
 // the repository has to be opened again.
 type watch struct {
 	dead context.Context
 	kill context.CancelCauseFunc
+	id   string // the repository that is expected; not set while creating one
 
 	mu    sync.Mutex
 	busy  int         // requests in progress
@@ -39,7 +40,7 @@ func newWatch() *watch {
 }
 
 // run calls f with a context that ends when the storage is given up on. A nil
-// watch, for storage in a folder, only calls f.
+// watch, for creating a repository in a folder, only calls f.
 func (w *watch) run(ctx context.Context, f func(context.Context) error) error {
 	if w == nil {
 		return f(ctx)
