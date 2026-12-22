@@ -1,6 +1,6 @@
 # Contributing to Kauri
 
-Kauri is pre-alpha and changing quickly. For now, the most useful contributions
+Kauri is in beta and changing quickly. For now, the most useful contributions
 are issues and small pull requests. Please open an issue before starting
 anything large.
 

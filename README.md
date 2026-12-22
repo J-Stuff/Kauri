@@ -6,16 +6,17 @@ Kauri is a free and open source file backup tool, written in Go. It embeds the
 Every backup Kauri makes is meant to stay restorable without Kauri, using only
 the standard `kopia` tool and your recovery key.
 
-## Status: pre-alpha
+## Status: beta
 
-**Kauri is not ready for real data.** There is no release yet. What works today
-is a background service and a command line that controls it. They back up folders
-to a local folder, a file share or S3-compatible storage, on a schedule if you
-like, delete old backups by the rules you set, and restore. S3 has only been
-tested with one server, VersityGW.
+**Only use Kauri for data that you have another copy of.** The first beta is on
+the [releases page](https://github.com/J-Stuff/Kauri/releases).
+[Testing the beta](docs/testing-the-beta.md) explains how to install it and try
+it safely, and lists what hasn't been tested.
 
-[Testing the beta](docs/testing-the-beta.md) explains how to install Kauri and
-try it safely, and lists what hasn't been tested.
+What works today is a background service and a command line that controls it.
+They back up folders to a local folder, a file share or S3-compatible storage, on
+a schedule if you like, delete old backups by the rules you set, and restore. S3
+has only been tested with one server, VersityGW.
 
 Known limitations:
 
