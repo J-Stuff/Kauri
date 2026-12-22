@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright The Kauri Authors
+#
+# Used by build.sh, which sets the variables.
+name: kauri
+arch: ${GOARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+priority: optional
+maintainer: The Kauri Authors <https://github.com/J-Stuff/Kauri>
+description: |
+  File backup with encryption and deduplication
+  Backs up folders to a disk, a file share or S3-compatible storage. Backups can
+  be restored without Kauri, using the kopia tool and your recovery key.
+homepage: https://github.com/J-Stuff/Kauri
+license: AGPL-3.0-or-later
+contents:
+  - src: ${BUILD}/kauri
+    expand: true
+    dst: /usr/bin/kauri
+    file_info: { mode: 0755 }
+  - src: packaging/kauri.service
+    dst: /usr/lib/systemd/system/kauri.service
+    file_info: { mode: 0644 }
+  - src: ${BUILD}/licenses
+    dst: /usr/share/doc/kauri
+    type: tree
+    expand: true
+scripts:
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh

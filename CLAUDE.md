@@ -6,10 +6,15 @@ pre-alpha. See [README.md](README.md) for status and
 
 ## Layout
 
-- `cmd/kauri`: the command-line program, later also the service.
+- `cmd/kauri`: the command-line program and the background service.
+- `internal/agent`: jobs, schedules and stored keys. What the service does.
+- `internal/api`: how the command line and the service talk. Administrators only.
+- `internal/privatedir`: folders that only administrators can open.
 - `internal/repo`: the repository layer. The only package that imports Kopia.
 - `internal/recoverykey`: the recovery key format.
 - `internal/smb`: logging in to Windows file shares. Windows only.
+- `packaging`: builds and tests the installers. `test-install.sh` changes the
+  computer it runs on: use it only in CI or a throwaway machine.
 
 Everything except `main` packages lives in `internal/`. The module path is
 `github.com/j-stuff/kauri`, in lower case. `go.mod` pins Kopia to v0.23.1 through
@@ -27,10 +32,12 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 ```
 
 Set `KAURI_STOCK_KOPIA` to the absolute path of an official Kopia v0.23.1 binary
-to run `TestStockKopiaRestoresKauriBackup`. Set `KAURI_TEST_VSS=1` in an
-administrator prompt on Windows to run the `TestVSS` tests. The `internal/smb`
-test needs a file share; see [README.md](README.md#build-and-test). Without these
-the tests skip, and a skipped test proves nothing: say so when you report results.
+to run the tests that restore with it, and `KAURI_TEST_VERSITYGW` to that of
+VersityGW v1.12.0 to run the S3 tests. Set `KAURI_TEST_VSS=1` in an administrator
+prompt on Windows to run the `TestVSS` tests and `TestInstalledWindowsService`.
+`TestFullDisk` needs a small disk and the `internal/smb` test a file share; see
+[README.md](README.md#build-and-test). Without these the tests skip, and a
+skipped test proves nothing: say so when you report results.
 
 ## Firm rules
 

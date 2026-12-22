@@ -1,0 +1,91 @@
+name: Installers
+
+# Builds the installers and tries them out. Used by the CI and release workflows.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Like 0.1.0 or 0.1.0-beta.1, without a v
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: ${{ inputs.version }}
+  # Older than any release, to upgrade from.
+  OLD_VERSION: 0.0.1
+
+jobs:
+  linux:
+    name: Installers (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install go-licenses and nfpm
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+      - name: Build
+        run: |
+          packaging/build.sh "$OLD_VERSION" linux amd64
+          mv dist old
+          packaging/build.sh "$VERSION" linux amd64
+          packaging/build.sh "$VERSION" linux arm64
+      - name: Try the .deb
+        run: sudo packaging/test-install.sh old/*_amd64.deb dist/*_amd64.deb
+      # The runner is Ubuntu, so this needs a container that runs systemd.
+      - name: Try the .rpm
+        run: |
+          sudo podman run --detach --name rpm --privileged --systemd=always \
+            --volume "$PWD:/kauri:ro" \
+            registry.access.redhat.com/ubi9/ubi-init@sha256:a70de0e7d0b0de57760d48e203d6ac0c2ed7d623ade2db6f4fc55d33429986f4
+          # "degraded" is fine: a container can't run every unit.
+          sudo podman exec rpm systemctl is-system-running --wait || true
+          sudo podman exec rpm bash -c \
+            '/kauri/packaging/test-install.sh /kauri/old/*.x86_64.rpm /kauri/dist/*.x86_64.rpm'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-linux
+          path: dist/
+          if-no-files-found: error
+
+  windows:
+    name: Installers (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install go-licenses and WiX
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          dotnet tool install wix --version 5.0.2 --tool-path "$RUNNER_TEMP/wix"
+          cygpath -w "$RUNNER_TEMP/wix" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          packaging/build.sh "$OLD_VERSION" windows amd64
+          mv dist old
+          packaging/build.sh "$VERSION" windows amd64
+      - name: Try the .msi
+        run: packaging/test-install.sh old/*.msi dist/*.msi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-windows
+          path: dist/
+          if-no-files-found: error

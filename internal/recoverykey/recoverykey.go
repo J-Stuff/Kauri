@@ -32,10 +32,13 @@ import (
 	"unicode"
 )
 
+// Groups is how many groups a key has.
+const Groups = 8
+
 const (
 	alphabet  = "0123456789ABCDEFGHJKMNPQRSTVWXYZ" // Crockford base32
 	groupLen  = 4
-	numGroups = 8
+	numGroups = Groups
 	dataLen   = groupLen * (numGroups - 1)
 	keyLen    = groupLen * numGroups
 

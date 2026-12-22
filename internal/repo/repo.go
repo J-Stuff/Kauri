@@ -38,29 +38,43 @@ import (
 
 // Errors callers can test for with errors.Is.
 var (
-	ErrTargetMissing       = errors.New("backup target not found")
-	ErrTargetNotEmpty      = errors.New("folder is not empty")
-	ErrNotARepository      = errors.New("no backup repository at this location")
-	ErrWrongRepository     = errors.New("a different backup repository is at this location")
-	ErrWrongKey            = errors.New("wrong recovery key")
-	ErrDestinationNotEmpty = errors.New("restore destination already has files in it")
-	ErrSnapshotUnsupported = errors.New("filesystem snapshots are not supported on this system")
+	ErrTargetMissing        = errors.New("backup target not found")
+	ErrTargetNotEmpty       = errors.New("the backup target is not empty")
+	ErrNotARepository       = errors.New("no backup repository at this location")
+	ErrWrongRepository      = errors.New("a different backup repository is at this location")
+	ErrWrongKey             = errors.New("wrong recovery key")
+	ErrDestinationNotEmpty  = errors.New("restore destination already has files in it")
+	ErrUntrustedCertificate = errors.New("the storage server's certificate is not trusted")
+	ErrTargetNotResponding  = errors.New("the backup target stopped responding")
+	ErrSnapshotUnsupported  = errors.New("filesystem snapshots are not supported on this system")
 )
+
+// KopiaVersion is the version of Kopia that writes the backups.
+const KopiaVersion = "v0.23.1"
 
 // userName is recorded as the owner of every backup, so that listings don't
 // depend on which account the service runs as.
 const userName = "kauri"
 
-// Config says where a repository is and where to keep local state for it.
+// Config says where a repository is and where to keep local state for it. Set
+// either Path or S3.
 type Config struct {
-	Path     string // folder holding the repository
-	StateDir string // local connection file and cache; safe to delete
+	Path string // folder holding the repository
+	S3   *S3    // S3-compatible storage holding the repository
+
+	// StateDir holds a local connection file and cache. It is safe to delete.
+	// With S3, the connection file has the storage credentials in it, readable
+	// only by its owner. Windows has no such permission: there, the folder must
+	// itself be closed to other users.
+	StateDir string
 }
 
-// Repo is an open repository.
+// Repo is an open repository. After ErrTargetNotResponding, or ErrTargetMissing
+// while it was in use, it has to be closed and opened again.
 type Repo struct {
-	rep  kopia.Repository
-	host string
+	rep   kopia.Repository
+	host  string
+	watch *watch
 }
 
 // Backup describes one completed backup.
@@ -94,64 +108,89 @@ type RestoreOptions struct {
 	Overwrite bool
 }
 
-// Create makes a new repository in an existing, empty folder and returns its
-// ID. It never creates the folder: a missing one often means a disk or share
-// isn't mounted.
+// Create makes a new repository in an existing, empty folder or S3 prefix and
+// returns its ID. It never creates the folder or bucket: a missing folder often
+// means a disk or share isn't mounted.
 func Create(ctx context.Context, cfg Config, key recoverykey.Key) (string, error) {
 	if isZero(key) {
 		return "", errors.New("a recovery key is required")
 	}
-	entries, err := os.ReadDir(cfg.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
-	}
-	if err != nil {
+	if err := cfg.check(); err != nil {
 		return "", err
 	}
-	if len(entries) > 0 {
-		return "", fmt.Errorf("%w: %s", ErrTargetNotEmpty, cfg.Path)
-	}
-
-	st, err := openStorage(ctx, cfg, true)
-	if err != nil {
+	if err := checkEmpty(ctx, cfg); err != nil {
 		return "", err
 	}
-	defer st.Close(ctx) //nolint:errcheck // nothing is buffered
+	var w *watch
+	if cfg.S3 != nil {
+		w = newWatch()
+		ctx = withWatch(ctx, w)
+	}
+	err := w.run(ctx, func(ctx context.Context) error {
+		st, err := openStorage(ctx, cfg, true)
+		if err != nil {
+			return err
+		}
+		defer st.Close(ctx) //nolint:errcheck // nothing is buffered
 
-	if err := kopia.Initialize(ctx, st, nil, key.Reveal()); err != nil {
+		return kopia.Initialize(ctx, st, nil, key.Reveal())
+	})
+	if err != nil {
 		return "", fmt.Errorf("creating repository: %w", err)
 	}
-	return repositoryID(cfg)
+	return repositoryID(ctx, cfg)
 }
 
 // Open opens the repository with the given ID. It writes nothing to the target
 // unless the repository found there is that one.
 func Open(ctx context.Context, cfg Config, id string, key recoverykey.Key) (*Repo, error) {
-	found, err := repositoryID(cfg)
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+	found, err := repositoryID(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	if found != id {
 		return nil, fmt.Errorf("%w: expected %q, found %q", ErrWrongRepository, id, found)
 	}
-	st, err := openStorage(ctx, cfg, false)
+	r := &Repo{watch: newWatch()}
+	r.watch.id = id
+	ctx = withWatch(ctx, r.watch)
+	err = r.watch.run(ctx, func(ctx context.Context) error {
+		r.rep, r.host, err = connect(ctx, cfg, id, key)
+		return err
+	})
 	if err != nil {
 		return nil, err
+	}
+	return r, nil
+}
+
+func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (kopia.Repository, string, error) {
+	st, err := openStorage(ctx, cfg, false)
+	if err != nil {
+		return nil, "", err
 	}
 	defer st.Close(ctx) //nolint:errcheck // nothing is buffered
 
 	if isZero(key) {
-		return nil, ErrWrongKey
+		return nil, "", ErrWrongKey
 	}
 	host, err := os.Hostname()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	configFile := filepath.Join(stateDir, id+".config")
+	// This file will hold the storage credentials. Kopia makes a new one that
+	// only its owner can read, but would copy the permissions of an old one.
+	if err := os.Remove(configFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, "", err
+	}
 	err = kopia.Connect(ctx, configFile, st, key.Reveal(), &kopia.ConnectOptions{
 		ClientOptions: kopia.ClientOptions{Hostname: host, Username: userName},
 		CachingOptions: content.CachingOptions{
@@ -161,20 +200,24 @@ func Open(ctx context.Context, cfg Config, id string, key recoverykey.Key) (*Rep
 		},
 	})
 	if err != nil {
-		return nil, openError(err)
+		return nil, "", openError(err)
 	}
 	rep, err := kopia.Open(ctx, configFile, key.Reveal(), &kopia.Options{
 		// Kopia's default is os.Exit, which would take the whole service down.
 		OnFatalError: func(err error) { slog.Error("repository failed", "id", id, "error", err) },
 	})
 	if err != nil {
-		return nil, openError(err)
+		return nil, "", openError(err)
 	}
-	return &Repo{rep: rep, host: host}, nil
+	return rep, host, nil
 }
 
 // Close releases the repository.
-func (r *Repo) Close(ctx context.Context) error { return r.rep.Close(ctx) }
+func (r *Repo) Close(ctx context.Context) error {
+	// Kopia waits for its log uploads here, and they ignore ctx.
+	defer context.AfterFunc(ctx, func() { r.watch.kill(ctx.Err()) })()
+	return r.watch.run(ctx, r.rep.Close)
+}
 
 // Backup backs up a folder. Files that can't be read don't stop the backup;
 // they are listed in the result's Problems.
@@ -191,6 +234,9 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	if err != nil {
 		return Backup{}, err
 	}
+	if err := CheckSource(resolved); err != nil {
+		return Backup{}, err
+	}
 	dir, err := localfs.Directory(resolved)
 	if err != nil {
 		return Backup{}, err
@@ -198,30 +244,33 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	si := snapshot.SourceInfo{Host: r.host, UserName: userName, Path: source}
 
 	var man *snapshot.Manifest
-	err = kopia.WriteSession(ctx, r.rep, kopia.WriteSessionOptions{Purpose: "backup"},
-		func(ctx context.Context, w kopia.RepositoryWriter) error {
-			previous, err := snapshot.FindPreviousManifests(ctx, w, si, nil)
-			if err != nil {
-				return err
-			}
-			u := upload.NewUploader(w)
-			// Kopia would otherwise skip files named by any .kopiaignore.
-			u.DisableIgnoreRules = true
-			defer context.AfterFunc(ctx, u.Cancel)()
-
-			man, err = u.Upload(ctx, dir, backupPolicy(opt), si, previous...)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err != nil {
-				return err
-			}
-			if man.IncompleteReason != "" {
-				return fmt.Errorf("backup is incomplete: %s", man.IncompleteReason)
-			}
-			_, err = snapshot.SaveSnapshot(ctx, w, man)
+	write := func(ctx context.Context, w kopia.RepositoryWriter) error {
+		previous, err := snapshot.FindPreviousManifests(ctx, w, si, nil)
+		if err != nil {
 			return err
-		})
+		}
+		u := upload.NewUploader(keepBackups{w})
+		u.CheckpointInterval = checkpointInterval
+		// Kopia would otherwise skip files named by any .kopiaignore.
+		u.DisableIgnoreRules = true
+		defer context.AfterFunc(ctx, u.Cancel)()
+
+		man, err = u.Upload(ctx, dir, backupPolicy(opt), si, previous...)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		if man.IncompleteReason != "" {
+			return fmt.Errorf("backup is incomplete: %s", man.IncompleteReason)
+		}
+		_, err = snapshot.SaveSnapshot(ctx, w, man)
+		return err
+	}
+	err = r.watch.run(ctx, func(ctx context.Context) error {
+		return kopia.WriteSession(ctx, r.rep, kopia.WriteSessionOptions{Purpose: "backup"}, write)
+	})
 	if err != nil {
 		return Backup{}, fmt.Errorf("backing up %s: %w", source, err)
 	}
@@ -230,11 +279,15 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 
 // Backups lists completed backups, oldest first.
 func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
-	ids, err := snapshot.ListSnapshotManifests(ctx, r.rep, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	mans, err := snapshot.LoadSnapshots(ctx, r.rep, ids)
+	var mans []*snapshot.Manifest
+	err := r.watch.run(ctx, func(ctx context.Context) error {
+		ids, err := snapshot.ListSnapshotManifests(ctx, r.rep, nil, nil)
+		if err != nil {
+			return err
+		}
+		mans, err = snapshot.LoadSnapshots(ctx, r.rep, ids)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +304,10 @@ func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
 // Restore writes a backup's contents into the folder dest, creating it if
 // needed.
 func (r *Repo) Restore(ctx context.Context, id, dest string, opt RestoreOptions) error {
+	return r.watch.run(ctx, func(ctx context.Context) error { return r.restore(ctx, id, dest, opt) })
+}
+
+func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions) error {
 	man, err := snapshot.LoadSnapshot(ctx, r.rep, manifest.ID(id))
 	if err != nil {
 		return fmt.Errorf("finding backup %q: %w", id, err)
@@ -291,7 +348,35 @@ func (r *Repo) Restore(ctx context.Context, id, dest string, opt RestoreOptions)
 	return ctx.Err()
 }
 
+func (cfg Config) check() error {
+	if (cfg.Path == "") == (cfg.S3 == nil) {
+		return errors.New("the backup target must be either a folder or S3 storage")
+	}
+	return nil
+}
+
+// checkEmpty returns an error unless the target exists and holds nothing.
+func checkEmpty(ctx context.Context, cfg Config) error {
+	if cfg.S3 != nil {
+		return checkS3Empty(ctx, cfg.S3)
+	}
+	entries, err := os.ReadDir(cfg.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
+	}
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("%w: %s", ErrTargetNotEmpty, cfg.Path)
+	}
+	return nil
+}
+
 func openStorage(ctx context.Context, cfg Config, create bool) (blob.Storage, error) {
+	if cfg.S3 != nil {
+		return openS3(ctx, cfg.S3, create)
+	}
 	path, err := filepath.Abs(cfg.Path)
 	if err != nil {
 		return nil, err
@@ -303,16 +388,9 @@ func openStorage(ctx context.Context, cfg Config, create bool) (blob.Storage, er
 	return st, err
 }
 
-// repositoryID reads the ID straight from the target. It doesn't go through
-// Kopia's storage layer, which writes a file to the folder even when reading.
-func repositoryID(cfg Config) (string, error) {
-	if _, err := os.Stat(cfg.Path); errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
-	}
-	data, err := os.ReadFile(filepath.Join(cfg.Path, format.KopiaRepositoryBlobID+".f"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("%w: %s", ErrNotARepository, cfg.Path)
-	}
+// repositoryID reads the ID straight from the target.
+func repositoryID(ctx context.Context, cfg Config) (string, error) {
+	data, err := readFormat(ctx, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -324,6 +402,23 @@ func repositoryID(cfg Config) (string, error) {
 		return "", fmt.Errorf("%w: it has no ID", ErrNotARepository)
 	}
 	return hex.EncodeToString(f.UniqueID), nil
+}
+
+// readFormat reads the object that identifies the repository. It doesn't go
+// through Kopia's storage layer, which writes a file to a folder even when
+// reading.
+func readFormat(ctx context.Context, cfg Config) ([]byte, error) {
+	if cfg.S3 != nil {
+		return readS3Format(ctx, cfg.S3)
+	}
+	if _, err := os.Stat(cfg.Path); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.Path, format.KopiaRepositoryBlobID+".f"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNotARepository, cfg.Path)
+	}
+	return data, err
 }
 
 func isZero(key recoverykey.Key) bool { return key.Group(1) == "" }
