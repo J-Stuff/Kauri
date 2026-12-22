@@ -9,6 +9,7 @@ pre-alpha. See [README.md](README.md) for status and
 - `cmd/kauri`: the command-line program, later also the service.
 - `internal/repo`: the repository layer. The only package that imports Kopia.
 - `internal/recoverykey`: the recovery key format.
+- `internal/smb`: logging in to Windows file shares. Windows only.
 
 Everything except `main` packages lives in `internal/`. The module path is
 `github.com/j-stuff/kauri`, in lower case. `go.mod` pins Kopia to v0.23.1 through
@@ -27,8 +28,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 
 Set `KAURI_STOCK_KOPIA` to the absolute path of an official Kopia v0.23.1 binary
 to run `TestStockKopiaRestoresKauriBackup`. Set `KAURI_TEST_VSS=1` in an
-administrator prompt on Windows to run the `TestVSS` tests. Without these the
-tests skip, and a skipped test proves nothing: say so when you report results.
+administrator prompt on Windows to run the `TestVSS` tests. The `internal/smb`
+test needs a file share; see [README.md](README.md#build-and-test). Without these
+the tests skip, and a skipped test proves nothing: say so when you report results.
 
 ## Firm rules
 
