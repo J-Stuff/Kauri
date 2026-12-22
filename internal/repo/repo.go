@@ -340,6 +340,11 @@ func openError(err error) error {
 func backupPolicy(opt BackupOptions) *policy.Tree {
 	p := *policy.DefaultPolicy
 	p.CompressionPolicy.CompressorName = "zstd"
+	if runtime.GOOS == "windows" {
+		// Report junctions and other links Kopia can't store. Elsewhere the
+		// unsupported types are sockets, pipes and devices, which hold no data.
+		p.ErrorHandlingPolicy.IgnoreUnknownTypes = policy.NewOptionalBool(false)
+	}
 	if opt.RequireSnapshot {
 		p.OSSnapshotPolicy.VolumeShadowCopy.Enable = policy.NewOSSnapshotMode(policy.OSSnapshotAlways)
 	}
