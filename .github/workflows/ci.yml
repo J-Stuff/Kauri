@@ -1,0 +1,229 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# bash everywhere, including Windows. Naming it also turns on pipefail.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            kopia_archive: kopia-0.23.1-linux-x64.tar.gz
+            kopia_sha256: 416d0f84a3dbb321a8b2d8f0997b1a0a6e915babe79ee76fa6e4d2bd1e1c5178
+            kopia_binary: kopia-0.23.1-linux-x64/kopia
+            test_vss: ""
+          - os: windows-latest
+            kopia_archive: kopia-0.23.1-windows-x64.zip
+            kopia_sha256: f0369d9657dbe47a1b8b6ff4e308c5958a4813b405d4e32ae9d81b3f2b3d8251
+            kopia_binary: kopia-0.23.1-windows-x64/kopia.exe
+            test_vss: "1"
+    env:
+      KAURI_TEST_VSS: ${{ matrix.test_vss }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt -w on these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build ./...
+
+      - name: Download the official Kopia
+        env:
+          ARCHIVE: ${{ matrix.kopia_archive }}
+          SHA256: ${{ matrix.kopia_sha256 }}
+          BINARY: ${{ matrix.kopia_binary }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$ARCHIVE" \
+            "https://github.com/kopia/kopia/releases/download/v0.23.1/$ARCHIVE"
+          echo "$SHA256  $ARCHIVE" | sha256sum --check --strict -
+          case "$ARCHIVE" in
+            *.zip) 7z x -y "$ARCHIVE" > /dev/null ;; # the Windows runner has no unzip
+            *) tar -xzf "$ARCHIVE" ;;
+          esac
+          "./$BINARY" --version
+          echo "KAURI_STOCK_KOPIA=$RUNNER_TEMP/$BINARY" >> "$GITHUB_ENV"
+
+      - name: go test
+        run: go test -race ./...
+
+      # A skipped or missing test passes in a normal run. These proofs must
+      # really run, so check the output as well as the exit code.
+      - name: Prove the required tests ran
+        run: |
+          prove() {
+            local log="$RUNNER_TEMP/proof.log"
+            go test -race -count=1 -v -run "$1" ./internal/repo | tee "$log"
+            if grep -q -e '--- SKIP' "$log"; then
+              echo "::error::A required test was skipped: $1"
+              exit 1
+            fi
+            if ! grep -q -e '--- PASS' "$log"; then
+              echo "::error::No required test ran: $1"
+              exit 1
+            fi
+          }
+          prove '^TestStockKopiaRestoresKauriBackup$'
+          if [ "$RUNNER_OS" = Windows ]; then
+            prove '^TestVSS'
+          fi
+
+  cross-compile:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: go build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build ./...
+
+  govulncheck:
+    name: Vulnerabilities (${{ matrix.goos }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Installed without GOOS set, so the tool itself runs on this machine.
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: govulncheck
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+        run: govulncheck ./...
+
+  licenses:
+    name: Licenses (${{ matrix.goos }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install go-licenses
+        run: go install github.com/google/go-licenses/v2@v2.0.1
+      # go-licenses matches its own names, not SPDX: it calls 0BSD
+      # "BSD-0-Clause". It reports LGPL-2.1-only and LGPL-2.1-or-later both as
+      # "LGPL-2.1", so that name is left out: such a dependency fails here and
+      # needs a person to check its source headers.
+      - name: go-licenses
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          ALLOWED: MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,Zlib,BSD-0-Clause,Unlicense,CC0-1.0,LGPL-3.0,GPL-3.0,AGPL-3.0
+        run: |
+          # go-licenses uses GOROOT to recognize the standard library.
+          GOROOT=$(go env GOROOT)
+          export GOROOT
+          go-licenses check ./cmd/kauri --allowed_licenses="$ALLOWED"
+
+  dco:
+    name: DCO sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check every commit is signed off by its author
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          commits=$(git rev-list "$BASE_SHA..$HEAD_SHA")
+          if [ -z "$commits" ]; then
+            echo "::error::Found no commits to check"
+            exit 1
+          fi
+          failed=0
+          for commit in $commits; do
+            email=$(git show -s --format=%ae "$commit")
+            # Anyone can set a commit's author, so also require that
+            # Dependabot opened the pull request.
+            if [ "$PR_AUTHOR" = 'dependabot[bot]' ] &&
+              [ "$email" = '49699333+dependabot[bot]@users.noreply.github.com' ]; then
+              echo "$commit: Dependabot, exempt"
+              continue
+            fi
+            signoffs=$(git show -s --format=%B "$commit" | grep -i '^Signed-off-by: ' || true)
+            if [ -n "$email" ] && grep -qiF -e "<$email>" <<< "$signoffs"; then
+              echo "$commit: signed off"
+            else
+              echo "::error::Commit $commit has no Signed-off-by line matching its author <$email>. See CONTRIBUTING.md."
+              failed=1
+            fi
+          done
+          exit "$failed"
