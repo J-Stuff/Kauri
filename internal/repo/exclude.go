@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
+	"github.com/j-stuff/kauri/internal/volume"
 	"github.com/kopia/kopia/fs/ignorefs"
 	"github.com/kopia/kopia/fs/virtualfs"
 	"github.com/kopia/kopia/snapshot/policy"
@@ -47,12 +49,14 @@ func checkPattern(p string) error {
 	return nil
 }
 
-// excludePolicy leaves out what patterns say and nothing else: no rules from
-// .kopiaignore files, and folders that are tagged as a cache are backed up.
+// excludePolicy leaves out what patterns say and Kauri's own snapshots, nothing
+// else: no rules from .kopiaignore files, and folders that are tagged as a cache
+// are backed up.
 func excludePolicy(patterns []string) *policy.Policy {
 	p := *policy.DefaultPolicy
 	p.FilesPolicy = policy.FilesPolicy{
-		IgnoreRules:            patterns,
+		// Last, so that no pattern can bring the snapshots back.
+		IgnoreRules:            append(slices.Clone(patterns), volume.Prefix+"*/"),
 		IgnoreCacheDirectories: policy.NewOptionalBool(false),
 	}
 	return &p

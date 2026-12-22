@@ -67,6 +67,9 @@ your backups must never depend on Kauri.
   that the job was skipped, not that it worked. Plug it in again, with another
   drive letter if you can: the job must run within a minute or two.
 - Restart the computer during a backup.
+- Look at what `kauri backup` says about a snapshot. If it read the files from one,
+  back up a folder while a program changes the files in it, such as a mail program
+  or a database, and restore it.
 - Leave it for a day, and check with `kauri status` that the schedule was kept.
 
 ## 5. Uninstall

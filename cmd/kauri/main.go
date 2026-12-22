@@ -43,13 +43,18 @@ prompt opened with "Run as administrator".
           [--s3-region REGION] [--s3-ca FILE]
 
   kauri job set NAME --repo REPO --source FOLDER [--source FOLDER]...
-      [--schedule "daily 02:00" | "every 6h" | manual] [--require-snapshot]
+      [--schedule "daily 02:00" | "every 6h" | manual]
+      [--require-snapshot | --no-snapshot]
       [--keep-latest N] [--keep-hourly N] [--keep-daily N] [--keep-weekly N]
       [--keep-monthly N] [--keep-annual N] [--exclude PATTERN]...
 
     Without a --keep option every backup is kept. With any, a good backup is
     followed by deleting those of the same folder that no option covers.
     Setting a job again replaces all of its options.
+
+    Kauri reads files from a snapshot of the disk where the system can make one,
+    so that programs can keep using them. Otherwise it reads them as they are.
+    --require-snapshot makes the backup fail instead.
 
     --exclude leaves files out, with patterns like those in a .gitignore file.
     Quote them, use / between folders, and mind upper and lower case:

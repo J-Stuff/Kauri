@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -80,8 +81,10 @@ type Job struct {
 	Exclude    []string `json:"exclude,omitempty"` // see repo.BackupOptions
 	Schedule   Schedule `json:"schedule"`
 
-	// RequireSnapshot reads from a filesystem snapshot, and fails without one.
+	// Backups read from a filesystem snapshot where the system can make one.
+	// RequireSnapshot fails without one, and NoSnapshot never makes one.
 	RequireSnapshot bool `json:"requireSnapshot,omitempty"`
+	NoSnapshot      bool `json:"noSnapshot,omitempty"`
 
 	// Keep says which backups of each folder to keep. The rest are deleted after
 	// a good backup. If it's all zero, every backup is kept.
@@ -119,6 +122,16 @@ type Result struct {
 	ProblemCount int            `json:"problemCount,omitempty"`
 	Problems     []repo.Problem `json:"problems,omitempty"`
 	Error        string         `json:"error,omitempty"`
+
+	// Snapshot is the kind of snapshot the files came from: btrfs, lvm, zfs or
+	// vss. If it's empty, they were read while programs could change them.
+	Snapshot string `json:"snapshot,omitempty"`
+	// Live lists folders that weren't in the snapshot and were read as they are.
+	Live []string `json:"live,omitempty"`
+	// NoSnapshot says why this computer can't make one of the folder.
+	NoSnapshot string `json:"noSnapshot,omitempty"`
+	// Warning says what went wrong with a snapshot.
+	Warning string `json:"warning,omitempty"`
 }
 
 // Status is everything the agent knows, without secrets.
@@ -140,6 +153,10 @@ type Agent struct {
 
 	logins  logins
 	volumes volumes
+
+	// takeSnapshot is nil on Windows, where the repository layer does it.
+	takeSnapshot   func(ctx context.Context, folder string) (*volume.Snapshot, error)
+	cleanSnapshots func(context.Context) error
 
 	mu      sync.Mutex // guards what follows, and state.json
 	state   state
@@ -163,6 +180,13 @@ func New(dir string) (*Agent, error) {
 		logins:    newLogins(),
 		volumes:   volumes{volume.Identify, volume.Place.Find, volume.OnSystemVolume},
 		state:     s,
+	}
+	snapshots := filepath.Join(dir, "snapshots")
+	a.cleanSnapshots = func(ctx context.Context) error { return volume.CleanSnapshots(ctx, snapshots) }
+	if runtime.GOOS != "windows" {
+		a.takeSnapshot = func(ctx context.Context, folder string) (*volume.Snapshot, error) {
+			return volume.TakeSnapshot(ctx, snapshots, folder)
+		}
 	}
 	if s.Computer == "" && len(s.Repositories) > 0 { // from v0.1.0-beta.1
 		if err := a.update(func(*state) error { return nil }); err != nil {
@@ -379,6 +403,9 @@ func (a *Agent) SetJob(j Job) error {
 	if err := checkExclude(j.Exclude, sources); err != nil {
 		return err
 	}
+	if j.RequireSnapshot && j.NoSnapshot {
+		return errors.New("a job can't both require snapshots and go without them")
+	}
 	if err := j.Keep.Check(); err != nil {
 		return err
 	}
@@ -524,11 +551,8 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 	}
 	var errs, warnings []error
 	for _, source := range sources {
-		b, err := opened.Backup(ctx, source, repo.BackupOptions{RequireSnapshot: job.RequireSnapshot, Exclude: job.Exclude})
-		res := Result{
-			Source: source, Start: run.Start, BackupID: b.ID, Files: b.Files, Bytes: b.Bytes,
-			ProblemCount: b.ProblemCount, Problems: b.Problems,
-		}
+		res, err := a.backUpFolder(ctx, opened, job, source)
+		res.Source, res.Start = source, run.Start
 		if err != nil {
 			res.Error = err.Error()
 			errs = append(errs, err)
@@ -536,7 +560,7 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		run.Results = append(run.Results, res)
 		// An empty folder may be a disk that isn't mounted. Its old backups could
 		// be the only copy left.
-		if err == nil && b.Files > 0 && job.Keep != (repo.Retention{}) {
+		if err == nil && res.Files > 0 && job.Keep != (repo.Retention{}) {
 			if _, err := opened.Prune(ctx, source, job.Keep); err != nil {
 				warnings = append(warnings, err)
 			}
@@ -604,6 +628,12 @@ func (a *Agent) read(ctx context.Context, repository string, use func(*repo.Repo
 func (a *Agent) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	if a.backing.take(ctx) == nil {
+		if err := a.cleanSnapshots(ctx); err != nil {
+			slog.Warn("a snapshot from an earlier backup is still there", "error", err)
+		}
+		a.backing.release()
+	}
 	for ctx.Err() == nil {
 		a.runDue(ctx)
 		select {

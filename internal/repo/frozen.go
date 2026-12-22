@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright The Kauri Authors
+
+package repo
+
+import (
+	"context"
+	"path"
+	"slices"
+	"sync"
+
+	"github.com/j-stuff/kauri/internal/volume"
+	"github.com/kopia/kopia/fs"
+	"github.com/kopia/kopia/fs/localfs"
+)
+
+// frozenDir is a folder in a snapshot. What the snapshot doesn't have is read
+// from the real folder instead.
+type frozenDir struct {
+	fs.Directory
+	snap *volume.Snapshot
+	rel  string // from the source folder
+	name string
+	live *liveFolders
+}
+
+// liveFolders collects what was read without a snapshot.
+type liveFolders struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (l *liveFolders) add(rel string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !slices.Contains(l.list, rel) {
+		l.list = append(l.list, rel)
+	}
+}
+
+func openFrozen(snap *volume.Snapshot, name string) (frozenDir, error) {
+	dir, err := localfs.Directory(snap.Path)
+	return frozenDir{Directory: dir, snap: snap, name: name, live: new(liveFolders)}, err
+}
+
+// Name is the real folder's name, which the snapshot's may differ from.
+func (d frozenDir) Name() string { return d.name }
+
+func (d frozenDir) Child(ctx context.Context, name string) (fs.Entry, error) {
+	e, err := d.Directory.Child(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return d.child(e), nil
+}
+
+func (d frozenDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
+	it, err := d.Directory.Iterate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return frozenIterator{it, d}, nil
+}
+
+type frozenIterator struct {
+	fs.DirectoryIterator
+	dir frozenDir
+}
+
+func (it frozenIterator) Next(ctx context.Context) (fs.Entry, error) {
+	e, err := it.DirectoryIterator.Next(ctx)
+	if e == nil || err != nil {
+		return nil, err
+	}
+	return it.dir.child(e), nil
+}
+
+func (d frozenDir) child(e fs.Entry) fs.Entry {
+	rel := path.Join(d.rel, e.Name())
+	if real := d.snap.Live(rel); real != "" {
+		now, err := localfs.NewEntry(real)
+		if err != nil {
+			return missing{e, err}
+		}
+		switch now := now.(type) {
+		case fs.Directory:
+			return liveDir{now, d.live, rel}
+		case fs.File:
+			return liveFile{now, d.live, rel}
+		}
+		return now
+	}
+	if dir, ok := e.(fs.Directory); ok {
+		return frozenDir{dir, d.snap, rel, e.Name(), d.live}
+	}
+	return e
+}
+
+// liveDir and liveFile take note when they're read. Until then they may still be
+// excluded.
+type liveDir struct {
+	fs.Directory
+	live *liveFolders
+	rel  string
+}
+
+func (d liveDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
+	d.live.add(d.rel)
+	return d.Directory.Iterate(ctx)
+}
+
+type liveFile struct {
+	fs.File
+	live *liveFolders
+	rel  string
+}
+
+func (f liveFile) Open(ctx context.Context) (fs.Reader, error) {
+	f.live.add(f.rel)
+	return f.File.Open(ctx)
+}
+
+// missing is something that couldn't be read. Kopia lists it as a problem.
+type missing struct {
+	fs.Entry
+	err error
+}
+
+func (m missing) ErrorInfo() error { return m.err }

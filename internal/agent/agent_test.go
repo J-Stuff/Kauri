@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/j-stuff/kauri/internal/repo"
+	"github.com/j-stuff/kauri/internal/volume"
 )
 
 func newAgent(t *testing.T, dir string) *Agent {
@@ -24,6 +25,8 @@ func newAgent(t *testing.T, dir string) *Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Real ones are slow, and only possible on some computers.
+	a.takeSnapshot = func(context.Context, string) (*volume.Snapshot, error) { return nil, volume.ErrNoSnapshots }
 	return a
 }
 

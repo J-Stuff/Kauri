@@ -19,9 +19,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/j-stuff/kauri/internal/recoverykey"
+	"github.com/j-stuff/kauri/internal/volume"
 	"github.com/kopia/kopia/fs/localfs"
 	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob"
@@ -46,7 +48,8 @@ var (
 	ErrDestinationNotEmpty  = errors.New("restore destination already has files in it")
 	ErrUntrustedCertificate = errors.New("the storage server's certificate is not trusted")
 	ErrTargetNotResponding  = errors.New("the backup target stopped responding")
-	ErrSnapshotUnsupported  = errors.New("filesystem snapshots are not supported on this system")
+	ErrSnapshotUnsupported  = errors.New("filesystem snapshots are not available here")
+	ErrSnapshotFailed       = errors.New("the filesystem snapshot failed")
 )
 
 // KopiaVersion is the version of Kopia that writes the backups.
@@ -94,6 +97,10 @@ type Backup struct {
 	// describes the first few of them.
 	ProblemCount int
 	Problems     []Problem
+
+	// Live lists the folders that were read without the snapshot, because it
+	// doesn't have them. Only Backup sets it.
+	Live []string
 }
 
 // Problem is a file or folder that could not be backed up.
@@ -101,9 +108,12 @@ type Problem struct{ Path, Message string }
 
 // BackupOptions changes how a backup is made.
 type BackupOptions struct {
-	// RequireSnapshot reads from a filesystem snapshot (VSS on Windows) and
-	// fails the backup if one can't be made.
+	// RequireSnapshot fails the backup unless everything in it comes from a
+	// filesystem snapshot. On Windows it also makes one, with VSS.
 	RequireSnapshot bool
+
+	// Snapshot is a snapshot of the source to read from. The caller releases it.
+	Snapshot *volume.Snapshot
 
 	// Exclude lists files and folders to leave out, as patterns in the format of
 	// a .gitignore file. They start from the source folder, and upper and lower
@@ -234,7 +244,7 @@ func (r *Repo) Close(ctx context.Context) error {
 // Backup backs up a folder. Files that can't be read don't stop the backup;
 // they are listed in the result's Problems.
 func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Backup, error) {
-	if opt.RequireSnapshot && runtime.GOOS != "windows" {
+	if opt.RequireSnapshot && opt.Snapshot == nil && runtime.GOOS != "windows" {
 		// Kopia ignores the setting on other systems instead of failing.
 		return Backup{}, ErrSnapshotUnsupported
 	}
@@ -252,9 +262,20 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	if err := CheckSource(resolved); err != nil {
 		return Backup{}, err
 	}
+	if opt.RequireSnapshot && opt.Snapshot == nil && onNetwork(resolved) {
+		return Backup{}, fmt.Errorf("%w: %s is on the network", ErrSnapshotUnsupported, source)
+	}
 	dir, err := localfs.Directory(resolved)
 	if err != nil {
 		return Backup{}, err
+	}
+	live := new(liveFolders)
+	if opt.Snapshot != nil {
+		f, err := openFrozen(opt.Snapshot, dir.Name())
+		if err != nil {
+			return Backup{}, fmt.Errorf("%w: %w", ErrSnapshotFailed, err)
+		}
+		dir, live = f, f.live
 	}
 	si := snapshot.SourceInfo{Host: r.host, UserName: userName, Path: source}
 
@@ -266,8 +287,6 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		}
 		u := upload.NewUploader(keepBackups{w})
 		u.CheckpointInterval = checkpointInterval
-		// Kopia would otherwise skip files named by any .kopiaignore.
-		u.DisableIgnoreRules = len(opt.Exclude) == 0
 		defer context.AfterFunc(ctx, u.Cancel)()
 
 		man, err = u.Upload(ctx, dir, backupPolicy(opt), si, previous...)
@@ -280,6 +299,15 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		if man.IncompleteReason != "" {
 			return fmt.Errorf("backup is incomplete: %s", man.IncompleteReason)
 		}
+		if opt.Snapshot != nil {
+			if err := opt.Snapshot.Check(ctx); err != nil {
+				return fmt.Errorf("%w: %w", ErrSnapshotFailed, err)
+			}
+			if opt.RequireSnapshot && len(live.list) > 0 {
+				return fmt.Errorf("%w: it doesn't have these folders, which are on another file system: %s",
+					ErrSnapshotFailed, strings.Join(live.list, ", "))
+			}
+		}
 		_, err = snapshot.SaveSnapshot(ctx, w, man)
 		return err
 	}
@@ -287,9 +315,11 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		return kopia.WriteSession(ctx, r.rep, kopia.WriteSessionOptions{Purpose: "backup"}, write)
 	})
 	if err != nil {
-		return Backup{}, fmt.Errorf("backing up %s: %w", source, err)
+		return Backup{}, fmt.Errorf("backing up %s: %w", source, vssError(err))
 	}
-	return toBackup(man), nil
+	b := toBackup(man)
+	b.Live = live.list
+	return b, nil
 }
 
 // Backups lists completed backups, oldest first.
@@ -459,6 +489,27 @@ func backupPolicy(opt BackupOptions) *policy.Tree {
 		p.OSSnapshotPolicy.VolumeShadowCopy.Enable = policy.NewOSSnapshotMode(policy.OSSnapshotAlways)
 	}
 	return sourcePolicy(&p)
+}
+
+// onNetwork reports whether a path names a Windows file share.
+func onNetwork(path string) bool {
+	if rest, ok := strings.CutPrefix(path, `\\?\`); ok {
+		return strings.HasPrefix(strings.ToUpper(rest), `UNC\`)
+	}
+	return strings.HasPrefix(path, `\\`) && !strings.HasPrefix(path, `\\.\`)
+}
+
+// vssError recognizes Kopia's errors about VSS, which have no type of their own.
+func vssError(err error) error {
+	text := err.Error()
+	switch {
+	case !strings.Contains(text, "error creating OS file system snapshot"):
+		return err
+	// A network folder, or a file system such as FAT.
+	case strings.Contains(text, "volume not supported"), strings.Contains(text, "volume not found"):
+		return fmt.Errorf("%w: %w", ErrSnapshotUnsupported, err)
+	}
+	return fmt.Errorf("%w: %w", ErrSnapshotFailed, err)
 }
 
 func toBackup(m *snapshot.Manifest) Backup {

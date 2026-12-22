@@ -23,6 +23,7 @@ func jobSet(args []string) error {
 	var j agent.Job
 	o.StringVar(&j.Repository, "repo", "", "")
 	o.BoolVar(&j.RequireSnapshot, "require-snapshot", false, "")
+	o.BoolVar(&j.NoSnapshot, "no-snapshot", false, "")
 	o.Func("source", "", func(s string) error {
 		path, err := filepath.Abs(s) // the service has another working folder
 		j.Sources = append(j.Sources, path)
@@ -87,6 +88,9 @@ func backup(args []string) error {
 	for _, r := range run.Results {
 		if r.Error == "" {
 			fmt.Printf("Backed up %s: %d files, %s, backup %s\n", show(r.Source), r.Files, size(r.Bytes), r.BackupID)
+			for _, note := range snapshotNotes(r) {
+				fmt.Println(" ", note)
+			}
 		}
 		if r.ProblemCount > 0 {
 			fmt.Printf("  %d files or folders were left out:\n", r.ProblemCount)
@@ -97,12 +101,32 @@ func backup(args []string) error {
 				fmt.Printf("    and %d more\n", more)
 			}
 		}
+		if r.Warning != "" {
+			fmt.Fprintf(os.Stderr, "kauri: a problem with the snapshot of %s: %s\n", show(r.Source), show(r.Warning))
+		}
 	}
 	if run.Warning != "" {
 		fmt.Fprintln(os.Stderr, "kauri: the upkeep after the backup failed:", show(run.Warning))
 	}
 	if run.Error != "" {
 		return errors.New(run.Error)
+	}
+	return nil
+}
+
+// snapshotNotes says how consistent a backup's files are with each other.
+func snapshotNotes(r agent.Result) []string {
+	switch {
+	case r.Snapshot != "" && len(r.Live) > 0:
+		notes := []string{"Read from a snapshot (" + r.Snapshot + "), except these folders, which were read while in use:"}
+		for _, folder := range r.Live {
+			notes = append(notes, "  "+show(folder))
+		}
+		return notes
+	case r.Snapshot != "":
+		return []string{"Read from a snapshot (" + r.Snapshot + ")."}
+	case r.NoSnapshot != "":
+		return []string{"Read while in use: " + show(r.NoSnapshot)}
 	}
 	return nil
 }
@@ -205,18 +229,25 @@ func outcome(r agent.Run) string {
 	if r.Error != "" {
 		return "failed"
 	}
-	left := 0
+	left, snapshot := 0, false
 	for _, res := range r.Results {
 		left += res.ProblemCount
+		snapshot = snapshot || res.Warning != ""
 	}
-	s := "ok"
+	var notes []string
 	if left > 0 {
-		s = fmt.Sprintf("ok, but %d files or folders were left out", left)
+		notes = append(notes, fmt.Sprintf("%d files or folders were left out", left))
+	}
+	if snapshot {
+		notes = append(notes, "there was a problem with a snapshot")
 	}
 	if r.Warning != "" {
-		s += "; the upkeep after it failed"
+		notes = append(notes, "the upkeep after it failed")
 	}
-	return s
+	if len(notes) == 0 {
+		return "ok"
+	}
+	return "ok, but " + strings.Join(notes, "; ")
 }
 
 func newTable() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0) }

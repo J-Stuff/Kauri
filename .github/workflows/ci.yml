@@ -187,6 +187,43 @@ jobs:
           if ($volume -notlike '\\?\Volume{*}\') { throw "no volume found: $volume" }
           "KAURI_TEST_MOVABLE_DISK=$volume" >> $env:GITHUB_ENV
 
+      # Disks of each kind that can make snapshots. "nested" is a Btrfs subvolume
+      # or ZFS dataset of its own, which a snapshot of its parent doesn't include.
+      - name: Make disks that have snapshots (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --quiet --yes \
+            btrfs-progs lvm2 thin-provisioning-tools xfsprogs zfsutils-linux
+          disk() { # name, size
+            truncate --size "$2" "$RUNNER_TEMP/$1.img"
+            sudo losetup --find --show "$RUNNER_TEMP/$1.img"
+          }
+          at="$RUNNER_TEMP/snapshots"
+          mkdir -p "$at"/{btrfs,xfs,thin,zfs}
+
+          device=$(disk btrfs 300M)
+          sudo mkfs.btrfs --quiet "$device"
+          sudo mount "$device" "$at/btrfs"
+          sudo btrfs subvolume create "$at/btrfs/nested"
+
+          device=$(disk lvm 1500M)
+          sudo vgcreate kauri-test "$device"
+          sudo lvcreate --yes --size 400M --name thick kauri-test
+          sudo lvcreate --yes --type thin-pool --size 400M --name pool kauri-test
+          sudo lvcreate --yes --thin --virtualsize 300M --name thin kauri-test/pool
+          sudo mkfs.xfs -q /dev/kauri-test/thick
+          sudo mkfs.ext4 -q /dev/kauri-test/thin
+          sudo mount /dev/kauri-test/thick "$at/xfs"
+          sudo mount /dev/kauri-test/thin "$at/thin"
+
+          device=$(disk zfs 300M)
+          sudo zpool create -m "$at/zfs" kauri-test "$device"
+          sudo zfs create kauri-test/nested
+
+          disks="btrfs=$at/btrfs:lvm=$at/xfs:lvm=$at/thin:zfs=$at/zfs"
+          echo "KAURI_TEST_SNAPSHOTS=$disks" >> "$GITHUB_ENV"
+
       # A small S3 server, which the S3 tests start for themselves.
       - name: Download VersityGW
         env:
@@ -247,6 +284,8 @@ jobs:
             prove ./internal/repo '^TestS3'
             prove ./internal/agent '^TestMountedFileShare$'
             prove ./internal/repo '^TestSystemFoldersAreRefused$'
+            # Only root can make snapshots.
+            prove ./internal/agent '^TestRealSnapshots$' -exec 'sudo -n -E'
           fi
 
   cross-compile:

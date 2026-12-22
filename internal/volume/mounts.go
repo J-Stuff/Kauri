@@ -12,7 +12,11 @@ import (
 )
 
 // mount is a file system in use: folder root of device is visible at point.
-type mount struct{ device, root, point string }
+type mount struct {
+	device, root, point string
+	kind                string // ext4, btrfs and so on
+	name                string // the device as the system names it, which can be a link
+}
 
 type mounts []mount
 
@@ -28,7 +32,8 @@ func parseMounts(r io.Reader) (mounts, error) {
 		if len(b) < 5 || len(a) < 2 {
 			continue
 		}
-		list = append(list, mount{device: unescape(a[1]), root: unescape(b[3]), point: unescape(b[4])})
+		name := unescape(a[1])
+		list = append(list, mount{device: name, root: unescape(b[3]), point: unescape(b[4]), kind: a[0], name: name})
 	}
 	return list, lines.Err()
 }
