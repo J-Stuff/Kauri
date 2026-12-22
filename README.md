@@ -43,8 +43,9 @@ Some tests are skipped unless you turn them on with an environment variable:
 | --- | --- |
 | `KAURI_STOCK_KOPIA` | Absolute path to an [official Kopia v0.23.1](https://github.com/kopia/kopia/releases/tag/v0.23.1) binary. Runs the test that restores a Kauri backup with it. |
 | `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests. Windows only, and needs an administrator prompt. |
+| `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the test that backs up to it from a Windows service. Windows only, and needs an administrator prompt. |
 
-CI runs both.
+CI runs all of them.
 
 ### Module path
 

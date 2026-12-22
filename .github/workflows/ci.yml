@@ -82,6 +82,25 @@ jobs:
           "./$BINARY" --version
           echo "KAURI_STOCK_KOPIA=$RUNNER_TEMP/$BINARY" >> "$GITHUB_ENV"
 
+      # Only this user may open the share, so using it proves the login worked.
+      - name: Share a folder
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $user = 'kauri-smb'
+          $password = 'Kv9!' + [guid]::NewGuid().ToString('N').Substring(0, 16)
+          "::add-mask::$password"
+          New-LocalUser $user -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          New-Item -ItemType Directory C:\kauri-smb | Out-Null
+          icacls C:\kauri-smb /grant "${user}:(OI)(CI)F"
+          if ($LASTEXITCODE) { exit 1 }
+          New-SmbShare -Name kauri -Path C:\kauri-smb -FullAccess $user | Out-Null
+          @"
+          KAURI_TEST_SMB_SHARE=\\localhost\kauri
+          KAURI_TEST_SMB_USER=$env:COMPUTERNAME\$user
+          KAURI_TEST_SMB_PASSWORD=$password
+          "@ >> $env:GITHUB_ENV
+
       - name: go test
         run: go test -race ./...
 
@@ -91,19 +110,20 @@ jobs:
         run: |
           prove() {
             local log="$RUNNER_TEMP/proof.log"
-            go test -race -count=1 -v -run "$1" ./internal/repo | tee "$log"
+            go test -race -count=1 -v -run "$2" "$1" | tee "$log"
             if grep -q -e '--- SKIP' "$log"; then
-              echo "::error::A required test was skipped: $1"
+              echo "::error::A required test was skipped: $2"
               exit 1
             fi
             if ! grep -q -e '--- PASS' "$log"; then
-              echo "::error::No required test ran: $1"
+              echo "::error::No required test ran: $2"
               exit 1
             fi
           }
-          prove '^TestStockKopiaRestoresKauriBackup$'
+          prove ./internal/repo '^TestStockKopiaRestoresKauriBackup$'
           if [ "$RUNNER_OS" = Windows ]; then
-            prove '^TestVSS'
+            prove ./internal/repo '^TestVSS'
+            prove ./internal/smb '^TestLocalSystemServiceBacksUpToShare$'
           fi
 
   cross-compile:
