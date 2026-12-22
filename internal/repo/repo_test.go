@@ -478,8 +478,97 @@ func TestRestoreOfDamagedRepositoryFails(t *testing.T) {
 
 	cfg.StateDir = t.TempDir() // no cached copies
 	r2 := openRepo(t, cfg, id)
-	if err := r2.Restore(ctx, b.ID, filepath.Join(t.TempDir(), "d"), repo.RestoreOptions{}); err == nil {
+	dest := filepath.Join(t.TempDir(), "d")
+	if err := r2.Restore(ctx, b.ID, dest, repo.RestoreOptions{}); err == nil {
 		t.Error("restoring damaged data reported success")
+	}
+	want := readTree(t, src)
+	for p, got := range readTree(t, dest) {
+		if got.data != want[p].data {
+			t.Errorf("%s was left behind with the wrong contents", p)
+		}
+	}
+}
+
+// Storing every file on the disk before the next one makes a restore of many
+// small files take many times as long. Only a file that replaces another one
+// needs it.
+func TestRestoreIsOnlyAtomicWhereFilesExist(t *testing.T) {
+	t.Parallel()
+	if repo.RestoresAtomically(t.TempDir(), true) {
+		t.Error("a restore into an empty folder waits for the disk after every file")
+	}
+	if !repo.RestoresAtomically(t.TempDir(), false) {
+		t.Error("a restore over existing files can leave half a file in place of a good one")
+	}
+}
+
+// Kopia's cache would store all file contents a second time during a restore,
+// and wait for the disk after each one.
+func TestReadOnlyKeepsNoCache(t *testing.T) {
+	t.Parallel()
+	cfg, id := createRepo(t)
+	b := backup(t, openRepo(t, cfg, id), sourceTree(t))
+	cache := filepath.Join(cfg.StateDir, id+".cache")
+	if _, err := os.Stat(cache); err != nil {
+		t.Fatalf("a backup keeps a cache: %v", err)
+	}
+	cfg.ReadOnly = true
+	r := openRepo(t, cfg, id)
+	if _, err := os.Stat(cache); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old cache is still there: %v", err)
+	}
+	if err := r.Restore(context.Background(), b.ID, filepath.Join(t.TempDir(), "d"), repo.RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for p := range readTree(t, cfg.StateDir) {
+		if p != "." && p != id+".config" {
+			t.Errorf("%s was left in the state folder", p)
+		}
+	}
+}
+
+// A second name for the old file shows whether it was replaced or written over.
+func TestRestoreReplacesExistingFilesWhole(t *testing.T) {
+	t.Parallel()
+	src := filepath.Join(t.TempDir(), "s")
+	write(t, filepath.Join(src, "f.txt"), []byte("from backup"))
+	cfg, id := createRepo(t)
+	r := openRepo(t, cfg, id)
+	b := backup(t, r, src)
+	dest, other := t.TempDir(), filepath.Join(t.TempDir(), "other name")
+	write(t, filepath.Join(dest, "f.txt"), []byte("old"))
+	if err := os.Link(filepath.Join(dest, "f.txt"), other); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Restore(context.Background(), b.ID, dest, repo.RestoreOptions{Overwrite: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dest, "f.txt")); string(got) != "from backup" {
+		t.Errorf("f.txt = %q", got)
+	}
+	if got, _ := os.ReadFile(other); string(got) != "old" {
+		t.Errorf("the old file was written over: %q", got)
+	}
+}
+
+// A file that was there first isn't the restore's to clean up.
+func TestFailedRestoreKeepsAFileThatWasThere(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f.txt")
+	write(t, p, []byte("mine"))
+	if err := repo.FailToWrite(dir, "f.txt"); err == nil {
+		t.Fatal("no error")
+	}
+	if got, _ := os.ReadFile(p); string(got) != "mine" {
+		t.Errorf("f.txt = %q", got)
+	}
+	if err := repo.FailToWrite(dir, "new.txt"); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "new.txt")); err == nil {
+		t.Error("half a file was left behind")
 	}
 }
 

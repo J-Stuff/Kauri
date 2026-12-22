@@ -94,8 +94,9 @@ service's log, after taking out anything private, such as names of folders:
   computer
 - Windows and Linux on ARM processors; there is an ARM package for Linux, but
   nobody has run it
-- backups of more than a few hundred megabytes, or that take more than a few
-  minutes
+- backups of more than a few hundred megabytes on Windows or Linux; 5 GB in
+  100,000 files was tried, but only on a Mac
+- backups that take more than a few minutes
 - files that OneDrive or another cloud service keeps only online
 - Linux distributions other than Ubuntu and Red Hat Enterprise Linux 9
 - Windows' own versions 10 and 11: the tests run on Windows Server

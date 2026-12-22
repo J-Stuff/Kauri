@@ -526,7 +526,10 @@ func TestRestoreDuringBackup(t *testing.T) {
 		t.Error(err)
 	}
 	if a.config(r, sec, "backup").StateDir == a.config(r, sec, "restore").StateDir {
-		t.Error("backups and restores share a cache folder")
+		t.Error("backups and restores share a folder")
+	}
+	if a.config(r, sec, "backup").ReadOnly || !a.config(r, sec, "restore").ReadOnly {
+		t.Error("only a restore opens the repository read-only")
 	}
 }
 

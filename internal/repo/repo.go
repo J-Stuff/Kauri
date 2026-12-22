@@ -77,7 +77,9 @@ type Config struct {
 	// the host name.
 	Computer string
 
-	// ReadOnly makes everything that would change the repository fail.
+	// ReadOnly makes everything that would change the repository fail. It's also
+	// what a restore needs to be fast: there is no cache then. The cache would
+	// store all file contents a second time, and wait for the disk after each.
 	ReadOnly bool
 }
 
@@ -218,13 +220,22 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	if err := os.Remove(configFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, "", err
 	}
+	cache := content.CachingOptions{
+		CacheDirectory:         filepath.Join(stateDir, id+".cache"),
+		ContentCacheSizeBytes:  100 << 20,
+		MetadataCacheSizeBytes: 500 << 20,
+	}
+	if cfg.ReadOnly {
+		if err := os.RemoveAll(cache.CacheDirectory); err != nil {
+			return nil, "", err
+		}
+		// A cache size of zero turns off all of Kopia's caches. It can't leave
+		// out only the one with file contents.
+		cache = content.CachingOptions{}
+	}
 	err = kopia.Connect(ctx, configFile, st, key.Reveal(), &kopia.ConnectOptions{
-		ClientOptions: kopia.ClientOptions{Hostname: host, Username: userName, ReadOnly: cfg.ReadOnly},
-		CachingOptions: content.CachingOptions{
-			CacheDirectory:         filepath.Join(stateDir, id+".cache"),
-			ContentCacheSizeBytes:  100 << 20,
-			MetadataCacheSizeBytes: 500 << 20,
-		},
+		ClientOptions:  kopia.ClientOptions{Hostname: host, Username: userName, ReadOnly: cfg.ReadOnly},
+		CachingOptions: cache,
 	})
 	if err != nil {
 		return nil, "", openError(err)
@@ -377,18 +388,11 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 	if err != nil {
 		return err
 	}
-	out := &restore.FilesystemOutput{
-		TargetPath:           dest,
-		OverwriteDirectories: opt.Overwrite,
-		OverwriteFiles:       opt.Overwrite,
-		OverwriteSymlinks:    opt.Overwrite,
-		WriteFilesAtomically: true,
-		SkipOwners:           os.Geteuid() != 0, // only root can give files away
-	}
+	out := newOutput(dest, len(entries) == 0, opt)
 	if err := out.Init(ctx); err != nil {
 		return err
 	}
-	if _, err := restore.Entry(ctx, r.rep, newFolderTimes(out, r.rep, man.RootEntry), root, restore.Options{
+	if _, err := restore.Entry(ctx, r.rep, newFolderTimes(wholeFiles{out, dest}, r.rep, man.RootEntry), root, restore.Options{
 		// Zero would write placeholders instead of files, and report success.
 		RestoreDirEntryAtDepth: math.MaxInt32,
 	}); err != nil {

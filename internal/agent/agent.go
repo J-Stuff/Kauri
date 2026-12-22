@@ -712,13 +712,14 @@ func (a *Agent) open(ctx context.Context, r Repository, sec secrets, use string)
 	return opened, nil
 }
 
-// config gives backups and restores their own cache, because both can have the
+// config gives backups and restores their own folder, because both can have the
 // repository open at the same time.
 func (a *Agent) config(r Repository, sec secrets, use string) repo.Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	cfg := repoConfig(r.Target, sec.Credentials, filepath.Join(a.dir, "cache", use))
 	cfg.Computer = a.state.Computer
+	cfg.ReadOnly = use == "restore"
 	return cfg
 }
 
