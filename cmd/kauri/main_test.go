@@ -4,10 +4,19 @@
 package main
 
 import (
+	"bytes"
+	"crypto/rand"
+	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func build(t *testing.T) string {
@@ -19,7 +28,7 @@ func build(t *testing.T) string {
 	return bin
 }
 
-func TestCommandLine(t *testing.T) {
+func TestVersionAndUsage(t *testing.T) {
 	bin := build(t)
 
 	out, err := exec.Command(bin, "version").Output()
@@ -30,9 +39,393 @@ func TestCommandLine(t *testing.T) {
 		t.Errorf("kauri version printed %q", s)
 	}
 
-	for _, args := range [][]string{nil, {"nonsense"}} {
-		if err := exec.Command(bin, args...).Run(); err == nil {
-			t.Errorf("kauri %v succeeded, want a usage error", args)
+	// The way packaging/build.sh sets it.
+	packaged := filepath.Join(t.TempDir(), "kauri.exe")
+	if out, err := exec.Command("go", "build", "-ldflags=-X main.packageVersion=1.2.3-beta.4", "-o", packaged, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	out, err = exec.Command(packaged, "version").Output()
+	if err != nil || !strings.HasPrefix(string(out), "kauri 1.2.3-beta.4, kopia ") {
+		t.Errorf("a packaged kauri version printed %q, %v", out, err)
+	}
+
+	for _, args := range [][]string{nil, {"nonsense"}, {"repo"}, {"repo", "nonsense"}, {"backup"}, {"backup", "a", "b"}} {
+		out, err := exec.Command(bin, args...).CombinedOutput()
+		if code := err.(*exec.ExitError).ExitCode(); code != 2 || !strings.Contains(string(out), "usage: kauri") {
+			t.Errorf("kauri %v exited with %d and printed %q, want 2 and the usage", args, code, out)
 		}
 	}
+	out, err = exec.Command(bin, "help").Output()
+	if err != nil || !strings.Contains(string(out), "kauri repo create") {
+		t.Errorf("kauri help: %v, %q", err, out)
+	}
+}
+
+// cli runs commands against a service of its own.
+type cli struct {
+	t            *testing.T
+	bin, address string
+	dir          string // where the commands run
+}
+
+// run returns what a command prints, in whichever way it ends.
+func (c cli) run(stdin string, args ...string) (string, error) {
+	c.t.Helper()
+	cmd := exec.Command(c.bin, append(args, "--address", c.address)...)
+	cmd.Dir, cmd.Stdin = c.dir, strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (c cli) must(stdin string, args ...string) string {
+	c.t.Helper()
+	out, err := c.run(stdin, args...)
+	if err != nil {
+		c.t.Fatalf("kauri %v: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+func (c cli) mustFail(want, stdin string, args ...string) {
+	c.t.Helper()
+	if out, err := c.run(stdin, args...); err == nil || !strings.Contains(out, want) {
+		c.t.Errorf("kauri %v: %v, want a failure that mentions %q\n%s", args, err, want, out)
+	}
+}
+
+func startService(t *testing.T) cli {
+	t.Helper()
+	c, _ := startServiceToKill(t)
+	return c
+}
+
+// startServiceToKill also returns a function that kills the service, as a crash
+// or a power cut would, and starts it again.
+func startServiceToKill(t *testing.T) (c cli, killAndRestart func()) {
+	t.Helper()
+	requireServiceRights(t)
+	// t.TempDir is too long for a socket's address on macOS.
+	base, err := os.MkdirTemp(shortTemp, "kauri")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	c = cli{t: t, bin: build(t), address: serviceAddress(base), dir: t.TempDir()}
+	var log bytes.Buffer
+	var service *exec.Cmd
+	start := func() {
+		t.Helper()
+		service = exec.Command(c.bin, "service", "run", "--state", filepath.Join(base, "state"), "--address", c.address)
+		service.Stdout, service.Stderr = &log, &log
+		if err := service.Start(); err != nil {
+			t.Fatal(err)
+		}
+		c.waitUntilReady()
+	}
+	t.Cleanup(func() {
+		if runtime.GOOS == "windows" {
+			service.Process.Kill() // Windows can't interrupt another program
+			service.Wait()
+		} else {
+			service.Process.Signal(os.Interrupt)
+			if err := service.Wait(); err != nil {
+				t.Errorf("stopping the service: %v", err)
+			}
+		}
+		if t.Failed() {
+			t.Logf("the service printed:\n%s", &log)
+		}
+	})
+	start()
+	return c, func() {
+		t.Helper()
+		if err := service.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		service.Wait()
+		start()
+	}
+}
+
+func (c cli) waitUntilReady() {
+	c.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		out, err := c.run("", "status")
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatalf("the service didn't start: %s", out)
+		}
+	}
+}
+
+var (
+	keyPattern   = regexp.MustCompile(`\b([0-9A-Z]{4}-){7}[0-9A-Z]{4}\b`)
+	groupPattern = regexp.MustCompile(`group (\d)`)
+	idPattern    = regexp.MustCompile(`\b[0-9a-f]{32}\b`)
+)
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFromFirstRunToRestore(t *testing.T) {
+	c := startService(t)
+	for _, dir := range []string{"target", "docs"} {
+		if err := os.Mkdir(filepath.Join(c.dir, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(c.dir, "docs", "f.txt"), "version 1")
+
+	// Nothing typed, so the kit isn't confirmed and the repository isn't usable.
+	c.mustFail("kauri repo confirm disk", "", "repo", "create", "disk", "--path", "target", "--kit", "kit.txt")
+	kit, err := os.ReadFile(filepath.Join(c.dir, "kit.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := keyPattern.FindString(string(kit))
+	if key == "" {
+		t.Fatalf("no recovery key in the kit:\n%s", kit)
+	}
+	setJob := []string{"job", "set", "docs", "--repo", "disk", "--source", "docs", "--schedule", "daily 02:00"}
+	c.mustFail("not been confirmed", "", setJob...)
+
+	// A wrong answer gets another try.
+	asked, _ := c.run("", "repo", "confirm", "disk")
+	if strings.Contains(asked, key[:9]) {
+		t.Error("the recovery key was printed")
+	}
+	n, err := strconv.Atoi(groupPattern.FindStringSubmatch(asked)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.must("0000\n"+strings.Split(key, "-")[n-1]+"\n", "repo", "confirm", "disk")
+	c.must("", setJob...)
+	c.mustFail("a schedule looks like", "", "job", "set", "x", "--repo", "disk", "--source", "docs", "--schedule", "sometimes")
+
+	c.must("", "backup", "docs")
+	id := idPattern.FindString(c.must("", "backups", "disk"))
+	if id == "" {
+		t.Fatal("no backup in the list")
+	}
+	c.must("", "restore", "disk", id, "restored") // a relative path means the caller's folder
+	if got, err := os.ReadFile(filepath.Join(c.dir, "restored", "f.txt")); err != nil || string(got) != "version 1" {
+		t.Errorf("restored %q, %v", got, err)
+	}
+	c.mustFail("already has files", "", "restore", "disk", id, "restored")
+	c.must("", "restore", "disk", id, "restored", "--overwrite")
+
+	if out := c.must("", "status"); !strings.Contains(out, "daily 02:00") || !strings.Contains(out, "docs") || strings.Contains(out, "failed") {
+		t.Errorf("status printed:\n%s", out)
+	}
+
+	// The same key works on another computer, and only the right one does.
+	c.mustFail("already here", key+"\n", "repo", "connect", "again", "--path", "target")
+	c.must("", "job", "remove", "docs")
+	c.must("", "repo", "forget", "disk")
+	c.mustFail("", "0000-0000-0000-0000-0000-0000-0000-0000\n", "repo", "connect", "again", "--path", "target")
+	c.must(key+"\n", "repo", "connect", "again", "--path", "target")
+	if out := c.must("", "backups", "again"); !strings.Contains(out, id) {
+		t.Errorf("the connected repository lists:\n%s", out)
+	}
+}
+
+func TestServiceKilledDuringABackup(t *testing.T) {
+	c, killAndRestart := startServiceToKill(t)
+	c.repository("disk")
+	docs, target := filepath.Join(c.dir, "docs"), filepath.Join(c.dir, "disk")
+	if err := os.Mkdir(docs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(docs, "f"), "version 1")
+	c.must("", "job", "set", "docs", "--repo", "disk", "--source", "docs")
+	c.must("", "backup", "docs")
+	first := idPattern.FindString(c.must("", "backups", "disk"))
+
+	write(t, filepath.Join(docs, "f"), "version 2")
+	data := make([]byte, 50<<20)
+	for i := range 6 {
+		rand.Read(data)
+		write(t, filepath.Join(docs, strconv.Itoa(i)), string(data))
+	}
+	before := folderSize(target)
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.run("", "backup", "docs")
+		result <- err
+	}()
+	for deadline := time.Now().Add(time.Minute); folderSize(target) < before+20<<20; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the backup never got going")
+		}
+	}
+	killAndRestart()
+	if err := <-result; err == nil {
+		t.Fatal("the backup reported success, or was over before the service was killed")
+	}
+
+	if ids := idPattern.FindAllString(c.must("", "backups", "disk"), -1); len(ids) != 1 || ids[0] != first {
+		t.Errorf("backups after the crash = %v, want only %s", ids, first)
+	}
+	c.must("", "backup", "docs")
+	ids := idPattern.FindAllString(c.must("", "backups", "disk"), -1)
+	if len(ids) != 2 {
+		t.Fatalf("backups = %v, want 2", ids)
+	}
+	c.must("", "restore", "disk", ids[0], "old")
+	c.must("", "restore", "disk", ids[1], "new")
+	for file, want := range map[string]string{"old/f": "version 1", "new/f": "version 2", "new/5": string(data)} {
+		if got, err := os.ReadFile(filepath.Join(c.dir, file)); err != nil || string(got) != want {
+			t.Errorf("%s was not restored as it was: %v", file, err)
+		}
+	}
+}
+
+// folderSize adds up the files in a folder that may be changing.
+func folderSize(dir string) (n int64) {
+	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}
+
+func TestJobKeepsAsManyBackupsAsAsked(t *testing.T) {
+	c := startService(t)
+	c.repository("disk")
+	if err := os.Mkdir(filepath.Join(c.dir, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(c.dir, "docs", "f.txt"), "x")
+	job := []string{"job", "set", "docs", "--repo", "disk", "--source", "docs"}
+	if out := c.must("", job...); !strings.Contains(out, "keeps all backups") {
+		t.Errorf("job set printed %q", out)
+	}
+	c.mustFail("negative", "", append(job, "--keep-daily", "-1")...)
+	out := c.must("", append(job, "--keep-latest", "2", "--keep-hourly", "0", "--keep-daily", "1",
+		"--keep-weekly", "1", "--keep-monthly", "1", "--keep-annual", "1")...)
+	want := "2 latest, 1 daily, 1 weekly, 1 monthly, 1 annual"
+	if !strings.Contains(out, want) {
+		t.Errorf("job set printed %q", out)
+	}
+	for range 3 {
+		c.must("", "backup", "docs")
+	}
+	if ids := idPattern.FindAllString(c.must("", "backups", "disk"), -1); len(ids) != 2 {
+		t.Errorf("%d backups are left, want 2", len(ids))
+	}
+	if out := c.must("", "status"); !strings.Contains(out, want) {
+		t.Errorf("status doesn't say what is kept:\n%s", out)
+	}
+}
+
+func TestFailedBackupIsReported(t *testing.T) {
+	c := startService(t)
+	c.repository("disk")
+	src := filepath.Join(c.dir, "docs")
+	if err := os.Mkdir(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.must("", "job", "set", "docs", "--repo", "disk", "--source", "docs")
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	c.mustFail(src, "", "backup", "docs")
+	if out := c.must("", "status"); !strings.Contains(out, "failed") {
+		t.Errorf("status doesn't mention the failure:\n%s", out)
+	}
+}
+
+// repository creates and confirms a repository.
+func (c cli) repository(name string) {
+	c.t.Helper()
+	if err := os.Mkdir(filepath.Join(c.dir, name), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	c.run("", "repo", "create", name, "--path", name, "--kit", name+".txt")
+	kit, err := os.ReadFile(filepath.Join(c.dir, name+".txt"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	asked, _ := c.run("", "repo", "confirm", name)
+	n, err := strconv.Atoi(groupPattern.FindStringSubmatch(asked)[1])
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.must(strings.Split(keyPattern.FindString(string(kit)), "-")[n-1]+"\n", "repo", "confirm", name)
+}
+
+func TestRecoveryKitFile(t *testing.T) {
+	c := startService(t)
+	for _, dir := range []string{"one", "two"} {
+		if err := os.Mkdir(filepath.Join(c.dir, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An old kit may be the only way into another repository.
+	old := filepath.Join(c.dir, "old.txt")
+	write(t, old, "old kit")
+	c.mustFail("exist", "", "repo", "create", "one", "--path", "one", "--kit", "old.txt")
+	if got, err := os.ReadFile(old); err != nil || string(got) != "old kit" {
+		t.Errorf("the old kit now has %q, %v", got, err)
+	}
+	if out := c.must("", "status"); strings.Contains(out, "one") {
+		t.Errorf("a repository was made without a kit:\n%s", out)
+	}
+	c.mustFail("--kit", "", "repo", "create", "one", "--path", "one")
+	c.mustFail("--path", "", "repo", "create", "one", "--smb-user", "me", "--kit", "new.txt")
+	// A local folder: the login must be refused, not ignored.
+	c.mustFail("file share", "password\n", "repo", "create", "one", "--path", "one", "--smb-user", "me", "--kit", "new.txt")
+
+	// A failure doesn't leave an empty kit around.
+	c.mustFail("", "", "repo", "create", "BAD NAME", "--path", "one", "--kit", "new.txt")
+	if _, err := os.Stat(filepath.Join(c.dir, "new.txt")); !os.IsNotExist(err) {
+		t.Errorf("an empty kit was left behind: %v", err)
+	}
+
+	c.repository("three")
+	info, err := os.Stat(filepath.Join(c.dir, "three.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("the kit has mode %04o, want 0600", info.Mode().Perm())
+	}
+	c.must("", "repo", "kit", "three", "--kit", "copy.txt")
+	one, _ := os.ReadFile(filepath.Join(c.dir, "three.txt"))
+	two, _ := os.ReadFile(filepath.Join(c.dir, "copy.txt"))
+	if len(one) == 0 || !bytes.Equal(one, two) {
+		t.Error("the second copy of the kit is different")
+	}
+}
+
+func TestNoServiceRunning(t *testing.T) {
+	requireServiceRights(t)
+	c := cli{t: t, bin: build(t), address: serviceAddress(t.TempDir())}
+	c.mustFail("service is not running", "", "status")
+}
+
+func TestShow(t *testing.T) {
+	for in, want := range map[string]string{
+		"/home/zoë/a file": "/home/zoë/a file",
+		"a\x1b[2Jb":        `"a\x1b[2Jb"`, // would clear the screen
+	} {
+		if got := show(in); got != want {
+			t.Errorf("show(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func Example_size() {
+	fmt.Println(size(0), size(999), size(1500), size(2_000_000_000))
+	// Output: 0 B 999 B 1.5 kB 2.0 GB
 }

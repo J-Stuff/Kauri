@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright The Kauri Authors
+
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/j-stuff/kauri/internal/agent"
+	"github.com/j-stuff/kauri/internal/api"
+	"github.com/j-stuff/kauri/internal/privatedir"
+)
+
+func serviceRun(args []string) error {
+	o := newOptions()
+	dir := o.String("state", "", "")
+	if _, err := o.parse(args, 0); err != nil {
+		return err
+	}
+	if *dir == "" {
+		var err error
+		if *dir, err = defaultStateDir(); err != nil {
+			return err
+		}
+	}
+	return runService(func(ctx context.Context, ready func()) error { return serve(ctx, *dir, o.address, ready) })
+}
+
+// serve runs jobs and answers the command line until ctx is done. It calls ready
+// once nothing is left that could stop it from starting.
+func serve(ctx context.Context, dir, address string, ready func()) error {
+	// First, so that two services never share a state folder by mistake.
+	l, err := api.Listen(address)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if err := privatedir.Make(dir); err != nil {
+		return err
+	}
+	a, err := agent.New(dir)
+	if err != nil {
+		return err
+	}
+	ready()
+	slog.Info("the service has started", "version", version(), "state", dir)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan struct{})
+	go func() {
+		defer close(jobs)
+		a.Run(ctx)
+	}()
+	err = api.Serve(ctx, l, a)
+	cancel()
+	select {
+	case <-jobs:
+	case <-time.After(20 * time.Second):
+		err = errors.Join(err, errors.New("a backup didn't stop in time; its next run starts over"))
+	}
+	slog.Info("the service has stopped")
+	return err
+}

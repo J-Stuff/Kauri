@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright The Kauri Authors
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+	"unicode"
+
+	"github.com/j-stuff/kauri/internal/agent"
+	"github.com/j-stuff/kauri/internal/api"
+)
+
+func jobSet(args []string) error {
+	o := newOptions()
+	var j agent.Job
+	o.StringVar(&j.Repository, "repo", "", "")
+	o.BoolVar(&j.RequireSnapshot, "require-snapshot", false, "")
+	o.Func("source", "", func(s string) error {
+		path, err := filepath.Abs(s) // the service has another working folder
+		j.Sources = append(j.Sources, path)
+		return err
+	})
+	o.Func("schedule", "", func(s string) (err error) {
+		j.Schedule, err = agent.ParseSchedule(s)
+		return err
+	})
+	o.IntVar(&j.Keep.Latest, "keep-latest", 0, "")
+	o.IntVar(&j.Keep.Hourly, "keep-hourly", 0, "")
+	o.IntVar(&j.Keep.Daily, "keep-daily", 0, "")
+	o.IntVar(&j.Keep.Weekly, "keep-weekly", 0, "")
+	o.IntVar(&j.Keep.Monthly, "keep-monthly", 0, "")
+	o.IntVar(&j.Keep.Annual, "keep-annual", 0, "")
+	names, err := o.parse(args, 1)
+	if err != nil {
+		return err
+	}
+	if j.Repository == "" || len(j.Sources) == 0 {
+		return fmt.Errorf("%w: a job needs --repo and --source", errUsage)
+	}
+	j.Name = names[0]
+	if _, err := call(o, api.SetJob, j); err != nil {
+		return err
+	}
+	fmt.Printf("Job %s: schedule %s, keeps %s backups.\n", j.Name, j.Schedule, j.Keep)
+	return nil
+}
+
+func jobRemove(args []string) error {
+	o := newOptions()
+	names, err := o.parse(args, 1)
+	if err != nil {
+		return err
+	}
+	_, err = call(o, api.RemoveJob, api.Name{Name: names[0]})
+	return err
+}
+
+func backup(args []string) error {
+	o := newOptions()
+	names, err := o.parse(args, 1)
+	if err != nil {
+		return err
+	}
+	run, err := call(o, api.RunJob, api.Name{Name: names[0]})
+	if err != nil {
+		return err
+	}
+	for _, r := range run.Results {
+		if r.Error == "" {
+			fmt.Printf("Backed up %s: %d files, %s, backup %s\n", show(r.Source), r.Files, size(r.Bytes), r.BackupID)
+		}
+		if r.ProblemCount > 0 {
+			fmt.Printf("  %d files or folders were left out:\n", r.ProblemCount)
+			for _, p := range r.Problems {
+				fmt.Printf("    %s: %s\n", show(p.Path), show(p.Message))
+			}
+			if more := r.ProblemCount - len(r.Problems); more > 0 {
+				fmt.Printf("    and %d more\n", more)
+			}
+		}
+	}
+	if run.Warning != "" {
+		fmt.Fprintln(os.Stderr, "kauri: the upkeep after the backup failed:", show(run.Warning))
+	}
+	if run.Error != "" {
+		return errors.New(run.Error)
+	}
+	return nil
+}
+
+func backups(args []string) error {
+	o := newOptions()
+	names, err := o.parse(args, 1)
+	if err != nil {
+		return err
+	}
+	list, err := call(o, api.ListBackups, api.Name{Name: names[0]})
+	if err != nil {
+		return err
+	}
+	w := newTable()
+	fmt.Fprintln(w, "DATE\tFOLDER\tFILES\tSIZE\tBACKUP ID")
+	for _, b := range list {
+		files := strconv.Itoa(b.Files)
+		if b.ProblemCount > 0 {
+			files += fmt.Sprintf(" (%d left out)", b.ProblemCount)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", date(b.Start), show(b.Source), files, size(b.Bytes), show(b.ID))
+	}
+	return w.Flush()
+}
+
+func restore(args []string) error {
+	o := newOptions()
+	overwrite := o.Bool("overwrite", false, "")
+	names, err := o.parse(args, 3)
+	if err != nil {
+		return err
+	}
+	folder, err := filepath.Abs(names[2])
+	if err != nil {
+		return err
+	}
+	_, err = call(o, api.Restore, api.RestoreRequest{
+		Repository: names[0], BackupID: names[1], Folder: folder, Overwrite: *overwrite,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Restored to %s.\n", folder)
+	return nil
+}
+
+func status(args []string) error {
+	o := newOptions()
+	if _, err := o.parse(args, 0); err != nil {
+		return err
+	}
+	s, err := call(o, api.GetStatus, api.None{})
+	if err != nil {
+		return err
+	}
+	w := newTable()
+	fmt.Fprintln(w, "REPOSITORY\tLOCATION\tSTATE")
+	for _, r := range s.Repositories {
+		location, state := r.Target.Path, "ready"
+		if t := r.Target.S3; t != nil {
+			location = strings.TrimSuffix("S3 "+t.Endpoint+" "+t.Bucket+"/"+t.Prefix, "/")
+		}
+		if r.ConfirmGroup != 0 {
+			state = "not usable yet: run kauri repo confirm " + r.Name
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\n", r.Name, show(location), state)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	fmt.Println()
+	fmt.Fprintln(w, "JOB\tREPOSITORY\tSCHEDULE\tKEEPS\tLAST RUN\tLAST GOOD BACKUP")
+	for _, j := range s.Jobs {
+		last, good := "never", "never"
+		if j.Last != nil {
+			last = date(j.Last.Start) + " " + outcome(*j.Last)
+		}
+		if !j.LastSuccess.IsZero() {
+			good = date(j.LastSuccess)
+		}
+		if j.Name == s.Running {
+			last = "running since " + date(s.RunningSince)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", j.Name, j.Repository, j.Schedule, j.Keep, last, good)
+	}
+	return w.Flush()
+}
+
+func outcome(r agent.Run) string {
+	if r.Error != "" {
+		return "failed"
+	}
+	left := 0
+	for _, res := range r.Results {
+		left += res.ProblemCount
+	}
+	s := "ok"
+	if left > 0 {
+		s = fmt.Sprintf("ok, but %d files or folders were left out", left)
+	}
+	if r.Warning != "" {
+		s += "; the upkeep after it failed"
+	}
+	return s
+}
+
+func newTable() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0) }
+
+func date(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
+
+// show makes a file name safe to print. A name can contain codes that make a
+// terminal hide or change what it shows.
+func show(s string) string {
+	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
+func size(n int64) string {
+	if n < 1000 {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, unit := float64(n), -1
+	for f >= 1000 && unit < 5 {
+		f /= 1000
+		unit++
+	}
+	return fmt.Sprintf("%.1f %cB", f, "kMGTPE"[unit])
+}
