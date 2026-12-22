@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -634,8 +633,12 @@ func (a *Agent) Run(ctx context.Context) {
 		a.backing.release()
 	}
 	for ctx.Err() == nil {
-		a.runAsked(ctx)
+		// One at a time, so that people who keep asking can't hold up the schedule.
+		more := a.runAsked(ctx)
 		a.runDue(ctx)
+		if more {
+			continue
+		}
 		select {
 		case <-tick.C:
 		case <-a.wake:
@@ -780,33 +783,11 @@ func checkOverlap(sources []string, t Target) error {
 		return nil
 	}
 	for _, s := range sources {
-		if contains(s, t.Path) || contains(t.Path, s) {
+		if repo.Contains(s, t.Path) || repo.Contains(t.Path, s) {
 			return fmt.Errorf("%s and the repository at %s are inside each other", s, t.Path)
 		}
 	}
 	return nil
-}
-
-// contains reports whether path is folder or is somewhere inside it. It asks
-// the system about each parent, so links and letter case don't fool it.
-func contains(folder, path string) bool {
-	want, err := os.Stat(folder)
-	if err != nil {
-		return false // a missing folder has nothing in it
-	}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
-	for {
-		if info, err := os.Stat(path); err == nil && os.SameFile(want, info) {
-			return true
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return false
-		}
-		path = parent
-	}
 }
 
 // turn lets one caller through at a time.

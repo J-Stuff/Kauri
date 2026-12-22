@@ -71,6 +71,10 @@ or a prompt opened with "Run as administrator".
    kauri restore --kit KIT-FILE{{.Extra}} BACKUP-ID FOLDER
 {{if not .S3}}
 If the backups are in another place now, add this to both: --path FOLDER
+{{- if .SMBUser}}
+On Linux, mount the share first, add --path with its folder there, and leave out
+--smb-user.
+{{- end}}
 {{- else if .HasCA}}
 {{.CAFile}} must hold the certificate of your storage server's own authority.
 {{- end}}

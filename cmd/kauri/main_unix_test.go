@@ -6,10 +6,17 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/j-stuff/kauri/internal/agent"
 )
 
 const shortTemp = "/tmp"
@@ -17,6 +24,37 @@ const shortTemp = "/tmp"
 func serviceAddress(base string) string { return filepath.Join(base, "run", "s") }
 
 func requireServiceRights(*testing.T) {}
+
+// Closing the terminal must not stop a restore before it has cleaned up.
+func TestClosingTheTerminalCancels(t *testing.T) {
+	err := cancellable(func(ctx context.Context) error {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Second):
+			return errors.New("nothing happened")
+		}
+	})
+	if err == nil || err.Error() != "cancelled" {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestCancelledButNotCleanedUp(t *testing.T) {
+	err := cancellable(func(ctx context.Context) error {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return errors.Join(ctx.Err(), fmt.Errorf("%w: locked", agent.ErrLeftBehind))
+	})
+	if !errors.Is(err, agent.ErrLeftBehind) {
+		t.Errorf("got %v", err)
+	}
+}
 
 func TestBackupsShowsWhatWasLeftOut(t *testing.T) {
 	if os.Geteuid() == 0 {

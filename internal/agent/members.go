@@ -10,15 +10,18 @@ import (
 	"log/slog"
 	"slices"
 	"time"
+
+	"github.com/j-stuff/kauri/internal/repo"
 )
 
-// ErrTooSoon means that a job can't run again yet without an administrator.
-var ErrTooSoon = errors.New("it made a backup less than an hour ago, and it keeps a fixed number of them; " +
-	"only an administrator can run it again this soon")
+// ErrKeepsTooFew means that only an administrator can ask for a job.
+var ErrKeepsTooFew = errors.New("only an administrator can run this job by hand, because it keeps few backups " +
+	"and running it often could push out the good ones; that's different with a rule that keeps at least " +
+	"7 daily backups, or 3 weekly, monthly or annual ones")
 
 // Overview is what people who aren't administrators may know about the jobs. It
-// leaves out where backups are stored and which files had problems, because
-// those can be someone else's. An error can still name a folder.
+// leaves out errors and warnings, because they can name folders and say where
+// the backups are, and those can be someone else's.
 type Overview struct {
 	Jobs []JobOverview `json:"jobs"`
 }
@@ -34,8 +37,8 @@ type JobOverview struct {
 	// The last run.
 	LastStart time.Time `json:"lastStart,omitzero"`
 	LastEnd   time.Time `json:"lastEnd,omitzero"`
-	Error     string    `json:"error,omitempty"`
-	Warning   string    `json:"warning,omitempty"`
+	Failed    bool      `json:"failed,omitempty"`
+	Warned    bool      `json:"warned,omitempty"`
 	Offline   bool      `json:"offline,omitempty"`  // see Run
 	Problems  int       `json:"problems,omitempty"` // files that couldn't be backed up
 
@@ -57,7 +60,7 @@ func (a *Agent) Overview() Overview {
 		}
 		if l := j.Last; l != nil {
 			v.LastStart, v.LastEnd = l.Start, l.End
-			v.Error, v.Warning, v.Offline = l.Error, l.Warning, l.Offline
+			v.Failed, v.Warned, v.Offline = l.Error != "", l.Warning != "", l.Offline
 			for _, r := range l.Results {
 				v.Problems += r.ProblemCount
 			}
@@ -69,7 +72,7 @@ func (a *Agent) Overview() Overview {
 
 // AskToRun has Run do a job as soon as it can, and doesn't wait for it. It does
 // nothing if the job is already running or waiting. It's safe to offer to people
-// who aren't administrators: see tooSoon.
+// who aren't administrators: see outlastsRequests.
 func (a *Agent) AskToRun(name string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -80,8 +83,8 @@ func (a *Agent) AskToRun(name string) error {
 	if a.running == name || slices.Contains(a.asked, name) {
 		return nil
 	}
-	if a.tooSoon(j) {
-		return fmt.Errorf("job %q: %w", name, ErrTooSoon)
+	if !outlastsRequests(j.Keep) {
+		return fmt.Errorf("job %q: %w", name, ErrKeepsTooFew)
 	}
 	a.asked = append(a.asked, name)
 	select {
@@ -91,39 +94,39 @@ func (a *Agent) AskToRun(name string) error {
 	return nil
 }
 
-// tooSoon reports whether running a job again could push good backups out too
-// quickly. A job that keeps its latest 7 backups would lose all of them if
-// malware first encrypted the files and then asked for 7 more. The other rules
-// keep one backup for each hour, day or longer, so more of them don't matter.
-func (a *Agent) tooSoon(j *Job) bool {
-	return j.Keep.Latest > 0 && j.Last != nil && slices.ContainsFunc(j.Last.Results, func(r Result) bool {
-		return r.BackupID != "" && a.now().Sub(r.Start) < time.Hour
-	})
+// outlastsRequests reports whether a rule still keeps the good backups for
+// about a week, however often someone asks for more. Malware could encrypt the
+// files first and then ask. With a rule for the latest 7 or for 7 hours, the good
+// backups would soon be gone. A rule for 7 days keeps only the newest of each
+// day, so it takes 7 days. For weeks and longer it takes one more, because the
+// change from one to the next can come right after the first bad backup.
+func outlastsRequests(keep repo.Retention) bool {
+	return keep == (repo.Retention{}) || keep.Daily >= 7 || max(keep.Weekly, keep.Monthly, keep.Annual) >= 3
 }
 
-// runAsked runs the jobs from AskToRun, one after another.
-func (a *Agent) runAsked(ctx context.Context) {
-	for ctx.Err() == nil {
-		a.mu.Lock()
-		if len(a.asked) == 0 {
-			a.mu.Unlock()
-			return
-		}
-		name := a.asked[0]
-		j := a.state.job(name)
-		// Things may have changed while it waited.
-		skip := j == nil || a.tooSoon(j)
+// runAsked runs the first of the jobs from AskToRun, and reports whether there
+// are more.
+func (a *Agent) runAsked(ctx context.Context) (more bool) {
+	a.mu.Lock()
+	if len(a.asked) == 0 {
 		a.mu.Unlock()
-
-		if skip {
-			slog.Info("a requested job isn't needed any more", "job", name)
-		} else {
-			a.runAndLog(ctx, name, false)
-		}
-		a.mu.Lock()
-		a.asked = slices.DeleteFunc(a.asked, func(s string) bool { return s == name })
-		a.mu.Unlock()
+		return false
 	}
+	name := a.asked[0]
+	j := a.state.job(name)
+	// Things may have changed while it waited.
+	skip := j == nil || !outlastsRequests(j.Keep)
+	a.mu.Unlock()
+
+	if skip {
+		slog.Info("a requested job can't run any more", "job", name)
+	} else {
+		a.runAndLog(ctx, name, false)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.asked = slices.DeleteFunc(a.asked, func(s string) bool { return s == name })
+	return len(a.asked) > 0
 }
 
 // runAndLog runs a job that nobody is waiting for. See runJob.

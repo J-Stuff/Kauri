@@ -59,7 +59,9 @@ func serve(ctx context.Context, dir, address string, ready func()) error {
 				slog.Warn("people who aren't administrators can't reach the service", "error", err)
 			}
 		}()
-	case !errors.Is(err, api.ErrNoGroup):
+	case errors.Is(err, api.ErrNoGroup):
+		slog.Info("only administrators can reach the service", "reason", err)
+	default:
 		slog.Warn("people who aren't administrators can't reach the service", "error", err)
 	}
 	jobs := make(chan struct{})

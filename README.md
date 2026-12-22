@@ -98,6 +98,15 @@ sudo ./kauri restore --kit recovery-kit.txt BACKUP-ID ~/restored
 Add `--path FOLDER` if the backup disk has another drive letter or mount point.
 This never changes anything on the backup disk.
 
+To let people who aren't administrators see how the jobs are doing and start
+them, make a group on the computer itself, `kauri` on Linux or `Kauri Operators`
+on Windows, add them to it, and restart the service. There is no command for it
+yet: it's meant for the GUI. Any program they run can do the same, including
+malware, so they can only start jobs whose rules keep good backups for about a
+week no matter how often a job runs, such as `--keep-daily 7`. They can still
+fill up the backup disk sooner. They can't restore, change settings or see the
+names of folders.
+
 A desktop GUI is planned.
 
 ## Build and test

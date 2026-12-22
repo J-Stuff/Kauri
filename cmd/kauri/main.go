@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
 )
 
@@ -75,8 +76,10 @@ prompt opened with "Run as administrator".
   kauri restore --kit FILE [<target>]           list the backups with only a kit
   kauri restore --kit FILE [<target>] BACKUP-ID FOLDER [--overwrite]
 
-    With --kit, all you need is a recovery kit: this works on any computer, without
-    the service. Give a <target> if the backups aren't where the kit says, such as
+    With --kit, this works on any computer, without the service. Besides the
+    kit, you need what it leaves out: the two keys for S3 storage, and --s3-ca if
+    that has its own certificate authority, or --smb-user and the password for a
+    file share. Give a <target> if the backups aren't where the kit says, such as
     when the disk has another drive letter or mount point.
 
   kauri service run [--state FOLDER]            run the background service
@@ -179,12 +182,17 @@ func call[Req, Resp any](o *options, e caller[Req, Resp], req Req) (resp Resp, e
 	return resp, err
 }
 
-// cancellable runs something that Ctrl+C cancels.
+// cancellable runs something that Ctrl+C cancels. So does closing the terminal,
+// unless the command was started with nohup.
 func cancellable(do func(context.Context) error) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 	err := do(ctx)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !errors.Is(err, agent.ErrLeftBehind) {
 		return errors.New("cancelled")
 	}
 	return err

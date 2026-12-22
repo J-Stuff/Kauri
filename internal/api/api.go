@@ -4,7 +4,9 @@
 // Package api lets the command line and the background service talk to each
 // other on one computer. Only administrators (root on Linux) can connect: that
 // is enforced by the permissions on a Unix socket's folder or on a Windows named
-// pipe, so there are no passwords, and nothing listens on the network.
+// pipe, so there are no passwords, and nothing listens on the network. Members of
+// a group can connect at an address of their own, which can do much less: see
+// ServeMembers.
 package api
 
 import (

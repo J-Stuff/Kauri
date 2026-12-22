@@ -1,0 +1,38 @@
+KAURI RECOVERY KIT
+
+Print this page or save it somewhere other than this computer.
+
+Anyone with this key and access to the backups can read them. Without the key,
+nobody can restore them, not even the makers of Kauri.
+
+Recovery key:   H7KM-2QXV-9RTW-ZP4N-S8JY-G3VK-M6WT-JJTJ
+
+Repository:     disk
+Repository ID:  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Created:        22 December 2026
+Location:       /mnt/usb/kauri
+                (on another computer, the drive or mount point can differ)
+
+
+TO RESTORE WITH KAURI
+
+Install Kauri, connect to the repository with this key, then restore.
+
+
+TO RESTORE WITHOUT KAURI
+
+Get the free kopia tool from https://kopia.io. Kauri uses Kopia v0.23.1;
+later versions should work too. Then, in a terminal:
+
+1. Connect. When asked for the password, type the recovery key exactly as
+   printed above, with capitals and dashes.
+
+   kopia repository connect filesystem --path=/mnt/usb/kauri
+
+2. List the backups. Each has an ID starting with "k".
+
+   kopia snapshot list --all --show-identical
+
+3. Restore one of them to a new folder.
+
+   kopia snapshot restore BACKUP-ID FOLDER

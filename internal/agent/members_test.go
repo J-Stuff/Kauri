@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,8 +93,9 @@ func TestAskedJobThatIsRemoved(t *testing.T) {
 	addRepository(t, a, "disk")
 	src := folder(t)
 	setJob(t, a, "gone", repo.Retention{}, folder(t))
+	setJob(t, a, "first", repo.Retention{}, folder(t))
 	setJob(t, a, "j", repo.Retention{}, src)
-	for _, name := range []string{"gone", "j"} {
+	for _, name := range []string{"gone", "first", "j"} {
 		if err := a.AskToRun(name); err != nil {
 			t.Fatal(err)
 		}
@@ -102,56 +104,95 @@ func TestAskedJobThatIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	start(t, a)
-	waitUntil(t, "the other job has run", func() bool { return backupsOf(t, a, src) == 1 })
+	waitUntil(t, "the last of the other jobs has run", func() bool { return backupsOf(t, a, src) == 1 })
 }
 
 // Asking needs no administrator, so malware that has encrypted someone's files
-// can do it too. If a job keeps a number of backups, asking that many times
-// would push out all the good ones.
+// can do it too, as often as it likes. That must not push out the good backups.
 func TestAskingCannotPushOutOldBackups(t *testing.T) {
 	a := newAgent(t, t.TempDir())
 	addRepository(t, a, "disk")
-	bad := filepath.Join(t.TempDir(), "missing")
-	latest, daily, fails := folder(t), folder(t), folder(t)
-	setJob(t, a, "latest", repo.Retention{Latest: 3, Daily: 7}, latest)
-	setJob(t, a, "daily", repo.Retention{Daily: 7}, daily)
-	setJob(t, a, "fails", repo.Retention{Latest: 3}, fails, bad)
-	setJob(t, a, "nothing", repo.Retention{Latest: 3}, filepath.Join(bad, "too"))
-	for _, name := range []string{"latest", "daily"} {
-		runJob(t, a, name)
-	}
-	for _, name := range []string{"fails", "nothing"} {
-		if _, err := a.RunJob(context.Background(), name); err == nil {
-			t.Fatalf("%s: a job with a missing folder worked", name)
+	for i, test := range []struct {
+		keep repo.Retention
+		safe bool
+	}{
+		{repo.Retention{}, true}, // keeps everything
+		{repo.Retention{Latest: 100}, false},
+		{repo.Retention{Hourly: 100}, false},
+		{repo.Retention{Latest: 100, Hourly: 100, Daily: 6}, false},
+		{repo.Retention{Daily: 7}, true},
+		{repo.Retention{Latest: 1, Daily: 7}, true},
+		// The last day of a week and the first of the next are two weeks.
+		{repo.Retention{Weekly: 2}, false},
+		{repo.Retention{Weekly: 3}, true},
+		{repo.Retention{Monthly: 2}, false},
+		{repo.Retention{Monthly: 3}, true},
+		{repo.Retention{Annual: 2}, false},
+		{repo.Retention{Annual: 3}, true},
+	} {
+		name := fmt.Sprintf("j%d", i)
+		setJob(t, a, name, test.keep, folder(t))
+		if err := a.AskToRun(name); test.safe && err != nil || !test.safe && !errors.Is(err, ErrKeepsTooFew) {
+			t.Errorf("%s: %v, want it allowed: %v", test.keep, err, test.safe)
 		}
 	}
+}
 
-	// A failed job can still have made a backup of one of its folders.
-	for _, name := range []string{"latest", "fails"} {
-		if err := a.AskToRun(name); !errors.Is(err, ErrTooSoon) {
-			t.Errorf("%s: %v, want ErrTooSoon", name, err)
-		}
+func TestAskedJobWhoseRulesChange(t *testing.T) {
+	a := newAgent(t, t.TempDir())
+	addRepository(t, a, "disk")
+	src := folder(t)
+	setJob(t, a, "j", repo.Retention{}, src)
+	if err := a.AskToRun("j"); err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range []string{"daily", "nothing"} {
-		if err := a.AskToRun(name); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	now := time.Now().Add(time.Hour)
-	a.now = func() time.Time { return now }
-	if err := a.AskToRun("latest"); err != nil {
-		t.Errorf("an hour later: %v", err)
-	}
-
-	// The schedule or an administrator may be first.
-	runJob(t, a, "latest")
+	setJob(t, a, "j", repo.Retention{Latest: 3}, src)
 	a.runAsked(context.Background())
-	if n := backupsOf(t, a, latest); n != 2 {
-		t.Errorf("%d backups, want 2: the request should have been dropped", n)
+	if n := backupsOf(t, a, src); n != 0 || overviewOf(t, a, "j").Waiting {
+		t.Errorf("%d backups, want the request to be dropped", n)
 	}
-	if overviewOf(t, a, "latest").Waiting {
-		t.Error("the dropped request is still waiting")
+}
+
+// Someone who keeps asking for two jobs must not hold up everyone's schedule.
+func TestAskingCannotHoldUpTheSchedule(t *testing.T) {
+	a := newAgent(t, t.TempDir())
+	addRepository(t, a, "disk")
+	for _, name := range []string{"a", "b"} {
+		setJob(t, a, name, repo.Retention{}, folder(t))
 	}
+	src := folder(t)
+	hourly, err := ParseSchedule("every 1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetJob(Job{Name: "due", Repository: "disk", Sources: []string{src}, Schedule: hourly}); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(2 * time.Hour)
+	a.now = func() time.Time { return later }
+	ask := func() {
+		for _, name := range []string{"a", "b"} {
+			if err := a.AskToRun(name); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	ask()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				ask()
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	start(t, a)
+	waitUntil(t, "the job that is due has run", func() bool { return !overviewOf(t, a, "due").LastSuccess.IsZero() })
 }
 
 func TestOverviewLeavesOutWhatOthersShouldNotSee(t *testing.T) {
@@ -162,7 +203,7 @@ func TestOverviewLeavesOutWhatOthersShouldNotSee(t *testing.T) {
 	target := a.Status().Repositories[0].Target.Path
 	err := a.update(func(s *state) error {
 		s.Jobs[0].LastSuccess = began
-		s.Jobs[0].Last = &Run{Start: began, End: ended, Warning: "careful", Results: []Result{
+		s.Jobs[0].Last = &Run{Start: began, End: ended, Error: "backup target not found: " + target, Warning: "/home/a: careful", Results: []Result{
 			{Source: "/home/a", ProblemCount: 2, Problems: []repo.Problem{{Path: "/home/a/love-letter.txt", Message: "locked"}}},
 			{Source: "/home/b", ProblemCount: 3},
 		}}
@@ -178,14 +219,14 @@ func TestOverviewLeavesOutWhatOthersShouldNotSee(t *testing.T) {
 	}
 	j := got.Jobs[0]
 	if j.Name != "j" || j.Repository != "disk" || j.Running.IsZero() || !j.LastStart.Equal(began) ||
-		!j.LastEnd.Equal(ended) || !j.LastSuccess.Equal(began) || j.Problems != 5 || j.Warning != "careful" {
+		!j.LastEnd.Equal(ended) || !j.LastSuccess.Equal(began) || j.Problems != 5 || !j.Failed || !j.Warned {
 		t.Errorf("got %+v", j)
 	}
 	text, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{filepath.Base(target), "love-letter", "/home/a"} {
+	for _, private := range []string{filepath.Base(target), "love-letter", "/home/a", "careful"} {
 		if strings.Contains(string(text), private) {
 			t.Errorf("the overview has %q: %s", private, text)
 		}

@@ -28,6 +28,7 @@ import (
 	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/blob/filesystem"
+	"github.com/kopia/kopia/repo/blob/sharded"
 	"github.com/kopia/kopia/repo/content"
 	"github.com/kopia/kopia/repo/format"
 	"github.com/kopia/kopia/repo/manifest"
@@ -84,6 +85,7 @@ type Config struct {
 // while it was in use, it has to be closed and opened again.
 type Repo struct {
 	rep   kopia.Repository
+	path  string // of its folder, or "" for S3
 	host  string
 	watch *watch
 }
@@ -177,7 +179,7 @@ func Open(ctx context.Context, cfg Config, id string, key recoverykey.Key) (*Rep
 	if found != id {
 		return nil, fmt.Errorf("%w: expected %q, found %q", ErrWrongRepository, id, found)
 	}
-	r := &Repo{watch: newWatch()}
+	r := &Repo{path: cfg.Path, watch: newWatch()}
 	r.watch.id = id
 	ctx = withWatch(ctx, r.watch)
 	err = r.watch.run(ctx, func(ctx context.Context) error {
@@ -346,7 +348,7 @@ func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
 }
 
 // Restore writes a backup's contents into the folder dest, creating it if
-// needed.
+// needed. It refuses a folder inside the repository.
 func (r *Repo) Restore(ctx context.Context, id, dest string, opt RestoreOptions) error {
 	return r.watch.run(ctx, func(ctx context.Context) error { return r.restore(ctx, id, dest, opt) })
 }
@@ -359,6 +361,9 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 	dest, err = filepath.Abs(dest)
 	if err != nil {
 		return err
+	}
+	if r.path != "" && Contains(r.path, dest) {
+		return fmt.Errorf("%s is inside the backup repository at %s: restore to another folder", dest, r.path)
 	}
 	entries, err := os.ReadDir(dest)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -425,11 +430,39 @@ func openStorage(ctx context.Context, cfg Config, create bool) (blob.Storage, er
 	if err != nil {
 		return nil, err
 	}
+	if !create {
+		if err := checkLayout(path); err != nil {
+			return nil, err
+		}
+	}
 	st, err := filesystem.New(ctx, &filesystem.Options{Path: path}, create)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, path)
 	}
 	return st, err
+}
+
+// layoutFile says how a repository's files are divided over folders. If it's
+// missing, Kopia writes one, even when only reading, with another division than
+// new repositories have. Then it finds no backups. defaultLayout is what it
+// writes for a new repository.
+const (
+	layoutFile    = sharded.ParametersFile
+	defaultLayout = `{"default":[1,3],"maxNonShardedLength":20}`
+)
+
+// checkLayout returns an error if a folder has a repository without its layout.
+func checkLayout(path string) error {
+	_, err := os.Stat(filepath.Join(path, layoutFile))
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrTargetMissing, path)
+	}
+	return fmt.Errorf("the repository at %s is incomplete: its hidden file %s is missing. "+
+		"If this is a copy, copy the original again with its hidden files. "+
+		"If there is no original any more, make that file and put this in it: %s", path, layoutFile, defaultLayout)
 }
 
 // repositoryID reads the ID straight from the target.

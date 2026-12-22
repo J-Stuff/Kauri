@@ -5,10 +5,13 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/repo"
@@ -64,10 +67,20 @@ func restoreWithKit(kitFile string, flags *targetFlags, args []string, overwrite
 			return nil
 		})
 	})
-	for _, elsewhere := range []error{repo.ErrTargetMissing, repo.ErrNotARepository, repo.ErrWrongRepository} {
-		if errors.Is(err, elsewhere) {
-			return fmt.Errorf("%w\nIf the backups are somewhere else now, say where, such as with --path FOLDER", err)
-		}
+	return kitAdvice(err, req.Target, req.Credentials.SMBUser)
+}
+
+// kitAdvice adds to an error what may help against it.
+func kitAdvice(err error, target agent.Target, smbUser string) error {
+	missing := errors.Is(err, repo.ErrTargetMissing)
+	if strings.HasPrefix(target.Path, `\\`) && smbUser == "" && (missing || errors.Is(err, fs.ErrPermission)) {
+		err = fmt.Errorf("%w\nIf that file share needs a login, add --smb-user USER", err)
+	}
+	if missing || errors.Is(err, repo.ErrNotARepository) || errors.Is(err, repo.ErrWrongRepository) {
+		err = fmt.Errorf("%w\nIf the backups are somewhere else now, say where, such as with --path FOLDER", err)
+	}
+	if errors.As(err, new(x509.UnknownAuthorityError)) {
+		err = fmt.Errorf("%w\nIf the storage server has its own certificate authority, add --s3-ca FILE with its certificate", err)
 	}
 	return err
 }

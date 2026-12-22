@@ -4,6 +4,10 @@
 package main
 
 import (
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/j-stuff/kauri/internal/agent"
+	"github.com/j-stuff/kauri/internal/repo"
 )
 
 // TestRestoreOnANewComputer has only the disk and the recovery kit: no service,
@@ -108,6 +113,35 @@ func TestRestoreWithAKitNeedsAdministratorRights(t *testing.T) {
 	refused := err != nil && strings.Contains(string(out), "needs administrator rights")
 	if admin := isAdmin(); refused == admin {
 		t.Errorf("administrator: %v, but kauri printed %q, %v", admin, out, err)
+	}
+}
+
+// These are the needs that a kit of the first beta doesn't mention.
+func TestAdviceForAKit(t *testing.T) {
+	share := agent.Target{Path: `\\nas\backup`}
+	for name, test := range map[string]struct {
+		err    error
+		target agent.Target
+		user   string
+		want   string // "" for no advice
+	}{
+		"moved":             {repo.ErrTargetMissing, agent.Target{Path: "/mnt"}, "", "--path"},
+		"no login":          {fs.ErrPermission, share, "", "--smb-user"},
+		"share not found":   {repo.ErrTargetMissing, share, "", "--smb-user"},
+		"a login":           {fs.ErrPermission, share, "me", ""},
+		"unknown authority": {fmt.Errorf("x: %w", x509.UnknownAuthorityError{}), agent.Target{S3: &agent.S3Target{}}, "", "--s3-ca"},
+		"something else":    {errors.New("x"), agent.Target{Path: "/mnt"}, "", ""},
+	} {
+		got := kitAdvice(test.err, test.target, test.user)
+		if !errors.Is(got, test.err) {
+			t.Errorf("%s: %v lost the error", name, got)
+		}
+		if test.want == "" && got.Error() != test.err.Error() || !strings.Contains(got.Error(), test.want) {
+			t.Errorf("%s: %q, want advice about %q", name, got, test.want)
+		}
+	}
+	if err := kitAdvice(nil, share, ""); err != nil {
+		t.Error(err)
 	}
 }
 
