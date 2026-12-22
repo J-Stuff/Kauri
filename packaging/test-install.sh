@@ -24,7 +24,7 @@ case "$new" in
     ;;
   *.msi)
     kauri="$(cygpath "$PROGRAMFILES")/Kauri/kauri.exe"
-    state="$(cygpath "$PROGRAMDATA")/Kauri"
+    state="$(cygpath --folder 35)/Kauri" # 35 is ProgramData
     msi() { # a needed restart (3010) also counts as a failure
       msiexec "$1" "$(cygpath -w "$2")" //qn //norestart //l*v install.log || {
         echo "msiexec exited with $?"
