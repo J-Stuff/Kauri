@@ -27,6 +27,11 @@ func Listen(address string) (net.Listener, error) {
 	if err := privatedir.Make(filepath.Dir(address)); err != nil {
 		return nil, err
 	}
+	return listenSocket(address)
+}
+
+// listenSocket opens a socket in a folder that only the service can change.
+func listenSocket(address string) (net.Listener, error) {
 	conn, err := net.Dial("unix", address)
 	switch {
 	case err == nil:

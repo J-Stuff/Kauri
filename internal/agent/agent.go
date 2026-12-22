@@ -160,6 +160,9 @@ type Agent struct {
 	state   state
 	running string
 	since   time.Time // when running started
+	asked   []string  // jobs from AskToRun that haven't finished
+
+	wake chan struct{} // tells Run that asked has something new
 }
 
 // New loads an agent from its state folder, which must exist.
@@ -175,6 +178,7 @@ func New(dir string) (*Agent, error) {
 		now:       func() time.Time { return time.Now().Round(0) },
 		backing:   make(turn, 1),
 		restoring: make(turn, 1),
+		wake:      make(chan struct{}, 1),
 		logins:    newLogins(),
 		volumes:   volumes{volume.Identify, volume.Place.Find, volume.OnSystemVolume},
 		state:     s,
@@ -630,9 +634,11 @@ func (a *Agent) Run(ctx context.Context) {
 		a.backing.release()
 	}
 	for ctx.Err() == nil {
+		a.runAsked(ctx)
 		a.runDue(ctx)
 		select {
 		case <-tick.C:
+		case <-a.wake:
 		case <-ctx.Done():
 		}
 	}
@@ -667,13 +673,7 @@ func (a *Agent) runDue(ctx context.Context) {
 		if j.Last != nil && j.Last.Offline && !a.online(ctx, j.Repository) {
 			continue // the last run already says so
 		}
-		if run, err := a.runJob(ctx, j.Name, true); run.Offline {
-			slog.Warn("job skipped", "job", j.Name, "reason", err)
-		} else if err != nil {
-			slog.Error("job failed", "job", j.Name, "error", err)
-		} else {
-			slog.Info("job finished", "job", j.Name, "took", run.End.Sub(run.Start), "warning", run.Warning)
-		}
+		a.runAndLog(ctx, j.Name, true)
 	}
 }
 

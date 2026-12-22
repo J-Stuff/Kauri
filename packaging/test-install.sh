@@ -86,7 +86,41 @@ fi
 "$kauri" restore disk "$first" restored
 [ "$(cat restored/file.txt)" = "keep me" ] || fail "the restored file is different"
 
+if [ -d /run/systemd/system ]; then
+  step "People who aren't administrators"
+  # ask USER REQUEST BODY, at the members' address
+  ask() {
+    runuser -u "$1" -- curl --silent --show-error --fail-with-body \
+      --unix-socket /run/kauri-members/kauri.sock --data "$3" "http://kauri/v1/members/$2"
+  }
+  [ ! -e /run/kauri-members ] || fail "members have an address, but there is no group"
+  groupadd --system kauri
+  useradd --groups kauri kauri-member
+  useradd kauri-outsider
+  systemctl restart kauri
+  wait_until_ready
+  ask kauri-member overview '{}' | grep '"name":"docs"' || fail "a member can't see the jobs"
+  if ask kauri-outsider overview '{}'; then fail "someone outside the group got in"; fi
+  if runuser -u kauri-member -- ls /run/kauri; then fail "a member can get at the administrators' address"; fi
+  ask kauri-member run '{"name":"docs"}'
+  for _ in $(seq 100); do
+    count=$("$kauri" backups disk | grep -cE '\b[0-9a-f]{32}\b')
+    [ "$count" != 3 ] || break
+    sleep 0.2
+  done
+  [ "$count" = 3 ] || fail "a member's request didn't make a backup"
+elif [[ "$new" = *.msi ]]; then
+  step "People who aren't administrators"
+  pipes() { powershell -NoProfile -Command '[IO.Directory]::GetFiles("\\.\pipe\")'; }
+  if pipes | grep kauri-members; then fail "members have a pipe, but there is no group"; fi
+  MSYS_NO_PATHCONV=1 net localgroup "Kauri Operators" /add
+  powershell -NoProfile -Command 'Restart-Service Kauri'
+  wait_until_ready
+  pipes | grep kauri-members || fail "members have no pipe"
+fi
+
 step "Uninstall"
+backups=$("$kauri" backups disk | grep -cE '\b[0-9a-f]{32}\b')
 before=$(target_files)
 remove
 [ ! -e "$kauri" ] || fail "$kauri is still there"
@@ -101,7 +135,7 @@ fi
 step "Install again"
 install "$new"
 wait_until_ready
-[ "$("$kauri" backups disk | grep -cE '\b[0-9a-f]{32}\b')" = 2 ] || fail "the backups aren't listed"
+[ "$("$kauri" backups disk | grep -cE '\b[0-9a-f]{32}\b')" = "$backups" ] || fail "the backups aren't listed"
 
 if [ -d /run/systemd/system ]; then
   step "Upgrade a service that was turned off"
