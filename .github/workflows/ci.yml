@@ -160,6 +160,33 @@ jobs:
           }
           "KAURI_TEST_SMALL_DISK=$folder" >> $env:GITHUB_ENV
 
+      # A disk that a test mounts in different places, like a USB disk.
+      - name: Make a movable disk (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          truncate --size 200M "$RUNNER_TEMP/movable.img"
+          mkfs.ext4 -q -E "root_owner=$(id -u):$(id -g)" "$RUNNER_TEMP/movable.img"
+          device=$(sudo losetup --find --show "$RUNNER_TEMP/movable.img")
+          sudo udevadm settle
+          echo "KAURI_TEST_MOVABLE_DISK=$device" >> "$GITHUB_ENV"
+      - name: Make a movable disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $image = "$env:RUNNER_TEMP\movable.vhdx"
+          @"
+          create vdisk file="$image" maximum=200 type=expandable
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick
+          remove all noerr
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\movable.txt"
+          diskpart /s "$env:RUNNER_TEMP\movable.txt"
+          if ($LASTEXITCODE) { exit 1 }
+          $volume = (Get-DiskImage -ImagePath $image | Get-Disk | Get-Partition | Get-Volume).UniqueId
+          if ($volume -notlike '\\?\Volume{*}\') { throw "no volume found: $volume" }
+          "KAURI_TEST_MOVABLE_DISK=$volume" >> $env:GITHUB_ENV
+
       # A small S3 server, which the S3 tests start for themselves.
       - name: Download VersityGW
         env:
@@ -204,11 +231,14 @@ jobs:
           prove ./internal/repo '^TestFullDisk$'
           prove ./internal/repo '^TestTargetThatDisappears$'
           prove ./internal/agent '^TestRecoveryKitWorksWithStockKopia$'
+          prove ./internal/agent '^TestRealDiskThatMoves$'
           prove ./internal/api .
           prove ./internal/privatedir .
+          prove ./internal/volume '^(TestMounts|TestOnSystemVolume)$'
           prove ./cmd/kauri .
           if [ "$RUNNER_OS" = Windows ]; then
             prove ./internal/repo '^TestVSS'
+            prove ./internal/volume '^TestIdentifyAndFind$'
             prove ./internal/smb '^TestLocalSystemService'
             prove ./internal/agent '^TestWindowsFileShare$'
             # The skipped one checks Unix permissions.

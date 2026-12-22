@@ -16,6 +16,7 @@ import (
 type Kit struct {
 	Text         string `json:"text"` // has the recovery key in it
 	ConfirmGroup int    `json:"confirmGroup"`
+	Warning      string `json:"warning,omitempty"` // about a new repository
 }
 
 // RecoveryKit returns a repository's recovery kit.

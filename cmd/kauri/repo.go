@@ -101,6 +101,9 @@ func repoCreate(args []string) error {
 		return fmt.Errorf("the repository was made, but its recovery kit wasn't saved: %w\nTry: kauri repo kit %s --kit FILE", err, names[0])
 	}
 	fmt.Printf("Made repository %s.\n", names[0])
+	if kit.Warning != "" {
+		fmt.Println("Warning:", show(kit.Warning))
+	}
 	return confirm(o, names[0], kit.ConfirmGroup)
 }
 

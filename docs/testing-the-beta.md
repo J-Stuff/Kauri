@@ -63,6 +63,9 @@ your backups must never depend on Kauri.
 - Unplug the disk, or turn off the file share, during a backup. The backup must
   fail, say why, and work again once the disk is back. A failed job runs again
   within the hour, but only for the folders that failed.
+- With backups on a USB disk, unplug it between backups. `kauri status` must say
+  that the job was skipped, not that it worked. Plug it in again, with another
+  drive letter if you can: the job must run within a minute or two.
 - Restart the computer during a backup.
 - Leave it for a day, and check with `kauri status` that the schedule was kept.
 

@@ -13,6 +13,8 @@ in beta. See [README.md](README.md) for status and
 - `internal/repo`: the repository layer. The only package that imports Kopia.
 - `internal/recoverykey`: the recovery key format.
 - `internal/smb`: logging in to Windows file shares. Windows only.
+- `internal/volume`: finding a disk again after its drive letter or mount point
+  changed.
 - `packaging`: builds and tests the installers. `test-install.sh` changes the
   computer it runs on: use it only in CI or a throwaway machine.
 

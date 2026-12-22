@@ -199,6 +199,9 @@ func status(args []string) error {
 }
 
 func outcome(r agent.Run) string {
+	if r.Offline {
+		return "skipped: disk not connected"
+	}
 	if r.Error != "" {
 		return "failed"
 	}

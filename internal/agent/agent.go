@@ -22,6 +22,7 @@ import (
 
 	"github.com/j-stuff/kauri/internal/recoverykey"
 	"github.com/j-stuff/kauri/internal/repo"
+	"github.com/j-stuff/kauri/internal/volume"
 )
 
 // Errors callers can test for with errors.Is.
@@ -61,6 +62,10 @@ type Repository struct {
 	ID     string `json:"id"`
 	Target Target `json:"target"`
 
+	// Place is where Target.Path is on its disk. Target.Path changes when the
+	// disk comes back somewhere else.
+	Place volume.Place `json:"place,omitzero"`
+
 	// ConfirmGroup is which group of the recovery key someone must type before
 	// the repository can be used, or 0 once they have.
 	ConfirmGroup int       `json:"confirmGroup,omitempty"`
@@ -94,6 +99,10 @@ type Run struct {
 	End     time.Time `json:"end"`
 	Error   string    `json:"error,omitempty"`
 	Results []Result  `json:"results"`
+
+	// Offline means that the job was skipped, because the repository's disk isn't
+	// connected. It runs when the disk is back.
+	Offline bool `json:"offline,omitempty"`
 
 	// Warning says what went wrong after the backups were made, such as deleting
 	// old ones.
@@ -129,7 +138,8 @@ type Agent struct {
 	// hours for a backup to finish before getting a file back.
 	backing, restoring turn
 
-	logins logins
+	logins  logins
+	volumes volumes
 
 	mu      sync.Mutex // guards what follows, and state.json
 	state   state
@@ -151,6 +161,7 @@ func New(dir string) (*Agent, error) {
 		backing:   make(turn, 1),
 		restoring: make(turn, 1),
 		logins:    newLogins(),
+		volumes:   volumes{volume.Identify, volume.Place.Find, volume.OnSystemVolume},
 		state:     s,
 	}, nil
 }
@@ -195,7 +206,11 @@ func (a *Agent) CreateRepository(ctx context.Context, name string, target Target
 	if err != nil {
 		return Kit{}, err
 	}
-	return a.RecoveryKit(name)
+	kit, err := a.RecoveryKit(name)
+	if target.Path != "" && a.volumes.onSystem(target.Path) {
+		kit.Warning = fmt.Sprintf("%s is on the same disk as the system. If you meant another disk, it isn't mounted there. Backups on the system's own disk are lost along with it.", target.Path)
+	}
+	return kit, err
 }
 
 // ConfirmRepository checks one typed group of the recovery key, the one that
@@ -281,6 +296,7 @@ func (a *Agent) addRepository(r Repository, sec secrets, prepare func() (id stri
 	if r.ID, err = prepare(); err != nil {
 		return err
 	}
+	r.Place = a.identify(r)
 	return a.update(func(s *state) error {
 		for _, other := range s.Repositories {
 			if other.ID == r.ID {
@@ -455,7 +471,7 @@ func (a *Agent) runJob(ctx context.Context, name string, onlyDue bool) (Run, err
 		return run, ctx.Err()
 	}
 	if err != nil {
-		run.Error = err.Error()
+		run.Error, run.Offline = err.Error(), errors.Is(err, volume.ErrOffline)
 	}
 	saveErr := a.update(func(s *state) error {
 		if j := s.job(name); j != nil {
@@ -489,6 +505,9 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		return err
 	}
 	defer logout()
+	if r, err = a.locate(ctx, r); err != nil {
+		return err
+	}
 	// Links and mounts may have changed since the job was saved.
 	if err := checkOverlap(sources, r.Target); err != nil {
 		return err
@@ -565,6 +584,9 @@ func (a *Agent) read(ctx context.Context, repository string, use func(*repo.Repo
 		return err
 	}
 	defer logout()
+	if r, err = a.locate(ctx, r); err != nil {
+		return err
+	}
 	opened, err := a.open(ctx, r, sec, "restore")
 	if err != nil {
 		return err
@@ -593,6 +615,9 @@ func (a *Agent) runDue(ctx context.Context) {
 			// The last run may have left some folders out because their backup
 			// was recent. The oldest one says when the job is due.
 			last, failed = j.LastSuccess, j.Last.Error != ""
+			if j.Last.Offline {
+				failed = false // it's as due as it was
+			}
 			if failed {
 				last = j.Last.Start
 			}
@@ -600,7 +625,12 @@ func (a *Agent) runDue(ctx context.Context) {
 		if ctx.Err() != nil || !j.Schedule.due(j.Created, last, failed, a.now()) {
 			continue
 		}
-		if run, err := a.runJob(ctx, j.Name, true); err != nil {
+		if j.Last != nil && j.Last.Offline && !a.online(ctx, j.Repository) {
+			continue // the last run already says so
+		}
+		if run, err := a.runJob(ctx, j.Name, true); run.Offline {
+			slog.Warn("job skipped", "job", j.Name, "reason", err)
+		} else if err != nil {
 			slog.Error("job failed", "job", j.Name, "error", err)
 		} else {
 			slog.Info("job finished", "job", j.Name, "took", run.End.Sub(run.Start), "warning", run.Warning)
@@ -632,7 +662,12 @@ func (a *Agent) open(ctx context.Context, r Repository, sec secrets, use string)
 	if err != nil {
 		return nil, fmt.Errorf("the stored key of repository %q: %w", r.Name, err)
 	}
-	return repo.Open(ctx, a.config(r, sec, use), r.ID, key)
+	opened, err := repo.Open(ctx, a.config(r, sec, use), r.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	a.remember(r)
+	return opened, nil
 }
 
 // config gives backups and restores their own cache, because both can have the
