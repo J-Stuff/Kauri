@@ -19,13 +19,33 @@ import (
 // KAURI_STOCK_KOPIA to the tool's path to run it.
 func TestStockKopiaRestoresKauriBackup(t *testing.T) {
 	t.Parallel()
+	cfg, id := createRepo(t)
+	stockKopiaRestores(t, cfg, id, nil, "filesystem", "--path="+cfg.Path)
+}
+
+// The same with S3, where the user also needs the storage credentials and, for
+// a private certificate authority, its certificate.
+func TestStockKopiaRestoresKauriBackupFromS3(t *testing.T) {
+	t.Parallel()
+	s := s3ForTest(t)
+	cfg, id := s.createRepo(t)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	write(t, ca, s.ca)
+	stockKopiaRestores(t, cfg, id,
+		[]string{"AWS_ACCESS_KEY_ID=" + s.accessKey, "AWS_SECRET_ACCESS_KEY=" + s.secretKey},
+		"s3", "--endpoint="+s.addr, "--bucket="+cfg.S3.Bucket, "--prefix=kauri/", "--root-ca-pem-path="+ca)
+}
+
+// stockKopiaRestores backs up with Kauri, then restores with only the official
+// tool, which finds the repository with the connect arguments.
+func stockKopiaRestores(t *testing.T, cfg repo.Config, id string, env []string, connect ...string) {
+	t.Helper()
 	tool := os.Getenv("KAURI_STOCK_KOPIA")
 	if tool == "" {
 		t.Skip("KAURI_STOCK_KOPIA is not set")
 	}
 	ctx := context.Background()
 	src := sourceTree(t)
-	cfg, id := createRepo(t)
 	r, err := repo.Open(ctx, cfg, id, testKey)
 	if err != nil {
 		t.Fatal(err)
@@ -43,13 +63,14 @@ func TestStockKopiaRestoresKauriBackup(t *testing.T) {
 			"--log-dir="+filepath.Join(state, "logs"))...)
 		cmd.Env = append(os.Environ(), "KOPIA_PASSWORD="+testKey.Reveal(), "KOPIA_CHECK_FOR_UPDATES=false",
 			"KOPIA_CACHE_DIRECTORY="+filepath.Join(state, "cache"))
+		cmd.Env = append(cmd.Env, env...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("kopia %s: %v\n%s", args[0], err, out)
 		}
 		return string(out)
 	}
-	kopia("repository", "connect", "filesystem", "--path="+cfg.Path)
+	kopia(append([]string{"repository", "connect"}, connect...)...)
 	if list := kopia("snapshot", "list", "--all", "--show-identical"); !strings.Contains(list, src) {
 		t.Errorf("kopia doesn't list the backup of %s:\n%s", src, list)
 	}

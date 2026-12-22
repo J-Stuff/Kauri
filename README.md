@@ -10,8 +10,9 @@ the standard `kopia` tool and your recovery key.
 
 **Kauri is not ready for real data.** There is no release and nothing to
 install yet. The only part being built today is the repository layer, which
-creates and opens a backup repository in a local folder, backs up to it and
-restores from it.
+creates and opens a backup repository in a local folder or in S3-compatible
+storage, backs up to it and restores from it. S3 has only been tested with one
+server, VersityGW.
 
 Known limitation: a restored folder gets the modified time of the newest file
 inside it, not its own. File times are restored exactly.
@@ -22,7 +23,7 @@ None of this works yet:
 
 - a command-line tool
 - a background service with a scheduler
-- backups to SMB shares and S3 storage, as well as local folders
+- backups to SMB shares
 - a desktop GUI
 - installers
 
@@ -41,7 +42,8 @@ Some tests are skipped unless you turn them on with an environment variable:
 
 | Variable | Effect |
 | --- | --- |
-| `KAURI_STOCK_KOPIA` | Absolute path to an [official Kopia v0.23.1](https://github.com/kopia/kopia/releases/tag/v0.23.1) binary. Runs the test that restores a Kauri backup with it. |
+| `KAURI_STOCK_KOPIA` | Absolute path to an [official Kopia v0.23.1](https://github.com/kopia/kopia/releases/tag/v0.23.1) binary. Runs the tests that restore a Kauri backup with it. |
+| `KAURI_TEST_VERSITYGW` | Absolute path to a [VersityGW v1.12.0](https://github.com/versity/versitygw/releases/tag/v1.12.0) binary. Runs the S3 tests, which start it as a local S3 server. |
 | `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the test that backs up to it from a Windows service. Windows only, and needs an administrator prompt. |
 
