@@ -35,5 +35,5 @@ else
   # An MSI version is only numbers, so 0.1.0-beta.1 becomes 0.1.0. Betas can
   # still replace each other.
   wix build packaging/kauri.wxs -arch x64 -define "Version=${VERSION%%-*}" \
-    -bindpath "build=$(cygpath -w "$BUILD")" -out "dist/kauri_${VERSION}_$GOARCH.msi"
+    -bindpath "build=$(cygpath -w "$BUILD")" -pdbtype none -out "dist/kauri_${VERSION}_$GOARCH.msi"
 fi

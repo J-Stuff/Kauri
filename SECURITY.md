@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Kauri has no releases yet, so there are no supported versions. Fixes go to the
-`main` branch. Do not use Kauri for real data yet.
+Kauri is in beta. Fixes go to the `main` branch and into the next beta; older
+betas aren't updated. Only use Kauri for data that you have another copy of.
 
 ## Reporting a vulnerability
 
@@ -13,7 +13,7 @@ Report it privately on GitHub:
 [Report a vulnerability](https://github.com/J-Stuff/Kauri/security/advisories/new).
 You can also find that form through the repository's **Security** tab.
 
-Include what is affected (the commit, and your operating system), how to
+Include what is affected (the version or commit, and your operating system), how to
 reproduce it, and what an attacker could do. Never include a real recovery key
 or real backup data.
 

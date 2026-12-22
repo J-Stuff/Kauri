@@ -1,7 +1,7 @@
 # Guidance for coding agents
 
 Kauri is a file backup tool in Go that embeds the Kopia library. It is
-pre-alpha. See [README.md](README.md) for status and
+in beta. See [README.md](README.md) for status and
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to submit changes.
 
 ## Layout
