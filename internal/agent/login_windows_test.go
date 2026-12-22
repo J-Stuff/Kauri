@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/j-stuff/kauri/internal/smb"
 	"golang.org/x/sys/windows"
 )
 
@@ -40,7 +41,7 @@ func TestWindowsFileShare(t *testing.T) {
 		t.Fatalf("a wrong password: %v", err)
 	}
 	roundTrip(t, a, target, cred)
-	if _, err := os.Stat(dir); err == nil {
-		t.Error("the share can still be read after the restore")
+	if err := smb.Disconnect(share); !errors.Is(err, windows.ERROR_NOT_CONNECTED) {
+		t.Errorf("logging out again after the restore: %v, want an error that nobody is logged in", err)
 	}
 }

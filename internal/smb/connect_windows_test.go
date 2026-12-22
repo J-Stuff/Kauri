@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -33,6 +34,7 @@ type job struct {
 type result struct {
 	Account   string // SID the service ran as
 	FileOwner string // SID that owns a file it made on the share
+	Logout    string // when the share could no longer be used
 	Err       string
 }
 
@@ -133,10 +135,27 @@ func useShare(j job, r *result) error {
 	if err := smb.Disconnect(j.Share); err != nil {
 		return err
 	}
-	if _, err := os.Stat(target); err == nil {
-		return errors.New("the share can still be read after logging out")
+	r.Logout, err = waitForLogout(target)
+	return err
+}
+
+// waitForLogout returns once a folder on the share can't be seen or written to.
+// Each try can keep a connection alive, so the waits get longer.
+func waitForLogout(target string) (string, error) {
+	log := ""
+	start := time.Now()
+	for i, wait := range []time.Duration{0, 1, 2, 4, 8, 15, 30} {
+		time.Sleep(wait * time.Second)
+		_, seen := os.Stat(target)
+		written := os.Mkdir(filepath.Join(target, fmt.Sprintf("after-logout-%d", i)), 0o700)
+		log += fmt.Sprintf("after %v: seeing it: %v; writing to it: %v\n", time.Since(start).Round(time.Millisecond), seen, written)
+		if seen != nil && written != nil {
+			return log, nil
+		}
 	}
-	return nil
+	connections, err := exec.Command("powershell", "-NoProfile", "-Command",
+		"net use; Get-SmbConnection | Format-List ServerName, ShareName, UserName, Credential, NumOpens").CombinedOutput()
+	return log, fmt.Errorf("the share can still be used after logging out:\n%s\n%s\n%v", log, connections, err)
 }
 
 func backUpAndRestore(j job, target string) error {
@@ -179,6 +198,7 @@ func TestLocalSystemServiceBacksUpToShare(t *testing.T) {
 	}
 
 	r := runService(t, j)
+	t.Logf("logging out:\n%s", r.Logout)
 	const localSystem = "S-1-5-18"
 	if r.Account != localSystem {
 		t.Errorf("the service ran as %s, want LocalSystem", r.Account)
