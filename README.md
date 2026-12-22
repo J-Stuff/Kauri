@@ -8,24 +8,63 @@ the standard `kopia` tool and your recovery key.
 
 ## Status: pre-alpha
 
-**Kauri is not ready for real data.** There is no release and nothing to
-install yet. The only part being built today is the repository layer, which
-creates and opens a backup repository in a local folder or in S3-compatible
-storage, backs up to it and restores from it. S3 has only been tested with one
-server, VersityGW.
+**Kauri is not ready for real data.** There is no release yet. What works today
+is a background service and a command line that controls it. They back up folders
+to a local folder, a file share or S3-compatible storage, on a schedule if you
+like, delete old backups by the rules you set, and restore. S3 has only been
+tested with one server, VersityGW.
 
-Known limitation: a restored folder gets the modified time of the newest file
-inside it, not its own. File times are restored exactly.
+[Testing the beta](docs/testing-the-beta.md) explains how to install Kauri and
+try it safely, and lists what hasn't been tested.
 
-## Planned for the first beta
+Known limitations:
 
-None of this works yet:
+- Kauri can only log in to a file share on Windows. On Linux, mount the share and
+  use its folder.
+- Windows allows one login for each file server, so Kauri can't use two different
+  users on the same server at once.
+- A restored folder gets the modified time of the newest file inside it, not its
+  own. File times are restored exactly.
+- If a computer's name changes, its older backups are no longer deleted by the
+  job's rules.
+- On Linux, Kauri refuses to back up `/` as a whole, because `/proc` and `/sys`
+  are in it. List the folders you need instead, such as `/home` and `/etc`.
+- If a mounted network folder on Linux stops answering, a backup can wait for it
+  without end, and other jobs wait too. `kauri status` shows since when a job has
+  been running.
 
-- a command-line tool
-- a background service with a scheduler
-- backups to SMB shares
-- a desktop GUI
-- installers
+## Try it
+
+In one administrator prompt (root on Linux), start the service:
+
+```sh
+go build ./cmd/kauri
+sudo ./kauri service run
+```
+
+In another:
+
+```sh
+sudo ./kauri repo create disk --path /mnt/usb/kauri --kit recovery-kit.txt
+sudo ./kauri job set docs --repo disk --source ~/Documents \
+    --schedule "daily 02:00" --keep-daily 7 --keep-weekly 4
+sudo ./kauri backup docs
+sudo ./kauri backups disk
+sudo ./kauri restore disk BACKUP-ID ~/restored
+```
+
+On Windows, a file share works too. Kauri asks for the password:
+
+```sh
+kauri repo create nas --path \\nas\backup\kauri --smb-user NAS\me --kit recovery-kit.txt
+```
+
+The target folder must exist and be empty. The recovery kit holds the only key
+to your backups, and the commands to restore them without Kauri. Kauri won't use
+a repository until you have typed part of the key back from your saved copy.
+`kauri help` lists every command.
+
+A desktop GUI is planned.
 
 ## Build and test
 
@@ -44,10 +83,22 @@ Some tests are skipped unless you turn them on with an environment variable:
 | --- | --- |
 | `KAURI_STOCK_KOPIA` | Absolute path to an [official Kopia v0.23.1](https://github.com/kopia/kopia/releases/tag/v0.23.1) binary. Runs the tests that restore a Kauri backup with it. |
 | `KAURI_TEST_VERSITYGW` | Absolute path to a [VersityGW v1.12.0](https://github.com/versity/versitygw/releases/tag/v1.12.0) binary. Runs the S3 tests, which start it as a local S3 server. |
-| `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests. Windows only, and needs an administrator prompt. |
-| `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the test that backs up to it from a Windows service. Windows only, and needs an administrator prompt. |
+| `KAURI_TEST_SMALL_DISK` | A folder on an otherwise empty disk of about 100 MB. Runs the test that fills it up. |
+| `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests, one of which installs a temporary Windows service. Windows only, and needs an administrator prompt. |
+| `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the tests that log in to it, two of them from a Windows service. Windows only, and needs an administrator prompt. |
+| `KAURI_TEST_MOUNTED_SHARE` | A folder that a file share is mounted on. Runs the test that backs up to it. |
 
 CI runs all of them.
+
+### Installers
+
+`packaging/build.sh VERSION linux|windows ARCH` puts installers in `dist/`. It
+needs [go-licenses](https://github.com/google/go-licenses), and
+[nfpm](https://nfpm.goreleaser.com) for the `.deb` and `.rpm` packages or
+[WiX 5](https://wixtoolset.org) for the `.msi`, which can only be built on
+Windows. CI installs, upgrades and uninstalls them with
+`packaging/test-install.sh`. Pushing a tag such as `v0.1.0-beta.1` publishes a
+pre-release.
 
 ### Module path
 

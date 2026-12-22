@@ -107,6 +107,57 @@ jobs:
           KAURI_TEST_SMB_PASSWORD=$password
           "@ >> $env:GITHUB_ENV
 
+      - name: Mount a shared folder
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy samba cifs-utils "linux-modules-extra-$(uname -r)"
+          password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          mkdir "$RUNNER_TEMP/shared" "$RUNNER_TEMP/mounted"
+          sudo tee -a /etc/samba/smb.conf > /dev/null <<EOF
+          [kauri]
+          path = $RUNNER_TEMP/shared
+          read only = no
+          valid users = $USER
+          EOF
+          printf '%s\n%s\n' "$password" "$password" | sudo smbpasswd -s -a "$USER"
+          sudo systemctl restart smbd
+          printf 'username=%s\npassword=%s\n' "$USER" "$password" > "$RUNNER_TEMP/login"
+          sudo mount -t cifs //localhost/kauri "$RUNNER_TEMP/mounted" \
+            -o "credentials=$RUNNER_TEMP/login,uid=$(id -u),gid=$(id -g)"
+          rm "$RUNNER_TEMP/login"
+          findmnt --types cifs "$RUNNER_TEMP/mounted"
+          echo "KAURI_TEST_MOUNTED_SHARE=$RUNNER_TEMP/mounted" >> "$GITHUB_ENV"
+
+      # A disk that a test can fill up.
+      - name: Make a small disk (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$RUNNER_TEMP/small"
+          sudo mount -t tmpfs -o "size=100m,mode=0700,uid=$(id -u)" tmpfs "$RUNNER_TEMP/small"
+          echo "KAURI_TEST_SMALL_DISK=$RUNNER_TEMP/small" >> "$GITHUB_ENV"
+      - name: Make a small disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $folder = 'C:\kauri-small'
+          New-Item -ItemType Directory $folder | Out-Null
+          @"
+          create vdisk file="$env:RUNNER_TEMP\small.vhdx" maximum=150 type=expandable
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick
+          assign mount="$folder"
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\small.txt"
+          diskpart /s "$env:RUNNER_TEMP\small.txt"
+          if ($LASTEXITCODE) { exit 1 }
+          # Without the disk, the test would fill the real one.
+          if (-not ((Get-Item $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "nothing is mounted at $folder"
+          }
+          "KAURI_TEST_SMALL_DISK=$folder" >> $env:GITHUB_ENV
+
       # A small S3 server, which the S3 tests start for themselves.
       - name: Download VersityGW
         env:
@@ -147,13 +198,23 @@ jobs:
           }
           prove ./internal/repo '^TestStockKopiaRestoresKauriBackup$'
           prove ./internal/repo '^TestStockKopiaRestoresKauriBackupFromS3$'
+          prove ./internal/repo '^TestStockKopiaRestoresAfterPruneAndMaintenance$'
+          prove ./internal/repo '^TestFullDisk$'
+          prove ./internal/repo '^TestTargetThatDisappears$'
+          prove ./internal/agent '^TestRecoveryKitWorksWithStockKopia$'
+          prove ./internal/api .
+          prove ./internal/privatedir .
+          prove ./cmd/kauri .
           if [ "$RUNNER_OS" = Windows ]; then
             prove ./internal/repo '^TestVSS'
-            prove ./internal/smb '^TestLocalSystemServiceBacksUpToShare$'
+            prove ./internal/smb '^TestLocalSystemService'
+            prove ./internal/agent '^TestWindowsFileShare$'
             # The skipped one checks Unix permissions.
             prove ./internal/repo '^TestS3' -skip '^TestS3CredentialsOnDiskAreOnlyForTheOwner$'
           else
             prove ./internal/repo '^TestS3'
+            prove ./internal/agent '^TestMountedFileShare$'
+            prove ./internal/repo '^TestSystemFoldersAreRefused$'
           fi
 
   cross-compile:
@@ -236,6 +297,11 @@ jobs:
           GOROOT=$(go env GOROOT)
           export GOROOT
           go-licenses check ./cmd/kauri --allowed_licenses="$ALLOWED"
+
+  packages:
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: 0.0.2-ci
 
   dco:
     name: DCO sign-off
