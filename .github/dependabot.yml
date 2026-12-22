@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # go.mod replaces Kopia with a pinned fork, so bumping the upstream version
+      # would change the recorded version but not the code. Update both by hand.
+      - dependency-name: github.com/kopia/kopia
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
