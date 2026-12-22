@@ -33,13 +33,18 @@ func TestVSSBacksUpFileLockedByAnotherProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer syscall.CloseHandle(h)
+	if data, err := os.ReadFile(locked); err == nil {
+		t.Fatalf("the lock doesn't work: read %q", data)
+	} else {
+		t.Logf("reading the locked file: %v", err)
+	}
 
 	cfg, id := createRepo(t)
 	r := openRepo(t, cfg, id)
 
-	// Without a snapshot the file must be unreadable, or this proves nothing.
-	if live := backup(t, r, src); live.ProblemCount != 1 {
-		t.Fatalf("live backup problems = %+v, want the locked file", live.Problems)
+	// Without a snapshot the file can't be backed up, and Kauri must say so.
+	if live := backup(t, r, src); live.ProblemCount != 1 || live.Files != 0 {
+		t.Errorf("live backup = %+v, want one problem and no files", live)
 	}
 
 	b, err := r.Backup(ctx, src, repo.BackupOptions{RequireSnapshot: true})
