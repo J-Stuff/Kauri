@@ -25,15 +25,18 @@ case "$new" in
   *.msi)
     kauri="$(cygpath "$PROGRAMFILES")/Kauri/kauri.exe"
     state="$(cygpath --folder 35)/Kauri" # 35 is ProgramData
+    # Git Bash must not turn /i into a path. With an option it doesn't know,
+    # msiexec opens a window and waits for ever, so there is a time limit too.
     msi() { # a needed restart (3010) also counts as a failure
-      msiexec "$1" "$(cygpath -w "$2")" //qn //norestart //l*v install.log || {
+      MSYS_NO_PATHCONV=1 timeout 300 \
+        msiexec "$1" "$(cygpath -w "$2")" /qn /norestart '/l*v' install.log || {
         echo "msiexec exited with $?"
         iconv -f UTF-16LE -t UTF-8 install.log | tail -n 100
         exit 1
       }
     }
-    install() { msi //i "$1"; }
-    remove() { msi //x "$new"; }
+    install() { msi /i "$1"; }
+    remove() { msi /x "$new"; }
     ;;
 esac
 
