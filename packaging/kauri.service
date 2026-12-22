@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright The Kauri Authors
+
+[Unit]
+Description=Kauri backup service
+Documentation=https://github.com/J-Stuff/Kauri
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+ExecStart=/usr/bin/kauri service run
+RuntimeDirectory=kauri
+RuntimeDirectoryMode=0700
+StateDirectory=kauri
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+# A running backup gets 20 seconds to stop.
+TimeoutStopSec=45
+NoNewPrivileges=yes
+# No options that give the service its own view of the disks, such as PrivateTmp
+# or ProtectSystem. It has to back up, and restore to, any folder, on disks that
+# may be mounted after it starts.
+
+[Install]
+WantedBy=multi-user.target

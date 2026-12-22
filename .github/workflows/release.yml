@@ -1,0 +1,75 @@
+name: Release
+
+# Publishes a pre-release for a tag such as v0.1.0-beta.1. Tag only a commit on
+# main that has passed CI: this workflow tests the installers, not the code.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: version
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-z.]+$ ]]; then
+            echo "::error::$GITHUB_REF_NAME isn't a version such as v0.1.0-beta.1"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME isn't on main"
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  publish:
+    name: Publish
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd files
+          # GitHub would rename these, and then SHA256SUMS would be wrong.
+          for file in *~*; do mv -- "$file" "${file/\~/-}"; done
+          sha256sum -- * > SHA256SUMS
+          cat > ../notes.md <<'NOTES'
+          Kauri is in beta. Only use it for data that you have another copy of.
+
+          The installers aren't signed, so Windows warns about an unknown
+          publisher. `SHA256SUMS` shows whether a download is damaged; it doesn't
+          prove who made it.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+            --title "Kauri ${GITHUB_REF_NAME#v}" --notes-file ../notes.md -- *

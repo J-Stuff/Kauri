@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright The Kauri Authors -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Never change UpgradeCode: it's how Windows knows that an installer
+       replaces an older Kauri. -->
+  <Package Name="Kauri" Manufacturer="The Kauri Authors" Version="$(var.Version)"
+           UpgradeCode="596DF82E-DAF8-4A0B-9921-680CA248F180" Scope="perMachine" Compressed="yes">
+    <SummaryInformation Description="Kauri file backup" />
+    <!-- Same version too, because betas have the same number. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Kauri is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/J-Stuff/Kauri" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Kauri">
+        <!-- Settings, keys and backups aren't listed anywhere here, so
+             uninstalling leaves them alone. -->
+        <Component Id="Service">
+          <File Id="KauriExe" Source="!(bindpath.build)\kauri.exe" KeyPath="yes" />
+          <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set"
+                       Permanent="no" System="yes" />
+          <!-- With no account named, Windows uses LocalSystem. -->
+          <ServiceInstall Name="Kauri" DisplayName="Kauri backup service"
+                          Description="Runs Kauri backups when they are due."
+                          Type="ownProcess" Start="auto" ErrorControl="normal"
+                          Arguments="service run" />
+          <ServiceControl Id="Control" Name="Kauri" Start="install" Stop="both"
+                          Remove="uninstall" Wait="yes" />
+        </Component>
+        <Files Include="!(bindpath.build)\licenses\**" Subdirectory="licenses" />
+      </Directory>
+    </StandardDirectory>
+  </Package>
+</Wix>
