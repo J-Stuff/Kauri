@@ -32,11 +32,17 @@ jobs:
             kopia_archive: kopia-0.23.1-linux-x64.tar.gz
             kopia_sha256: 416d0f84a3dbb321a8b2d8f0997b1a0a6e915babe79ee76fa6e4d2bd1e1c5178
             kopia_binary: kopia-0.23.1-linux-x64/kopia
+            versitygw_archive: versitygw_v1.12.0_Linux_x86_64.tar.gz
+            versitygw_sha256: 15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e
+            versitygw_binary: versitygw_v1.12.0_Linux_x86_64/versitygw
             test_vss: ""
           - os: windows-latest
             kopia_archive: kopia-0.23.1-windows-x64.zip
             kopia_sha256: f0369d9657dbe47a1b8b6ff4e308c5958a4813b405d4e32ae9d81b3f2b3d8251
             kopia_binary: kopia-0.23.1-windows-x64/kopia.exe
+            versitygw_archive: versitygw_v1.12.0_Windows_x86_64.zip
+            versitygw_sha256: 7781769570a5e85cdeb3bcb02f9206f51267a335a16bf536123e07397f45a31d
+            versitygw_binary: versitygw_v1.12.0_Windows_x86_64/versitygw.exe
             test_vss: "1"
     env:
       KAURI_TEST_VSS: ${{ matrix.test_vss }}
@@ -101,6 +107,25 @@ jobs:
           KAURI_TEST_SMB_PASSWORD=$password
           "@ >> $env:GITHUB_ENV
 
+      # A small S3 server, which the S3 tests start for themselves.
+      - name: Download VersityGW
+        env:
+          ARCHIVE: ${{ matrix.versitygw_archive }}
+          SHA256: ${{ matrix.versitygw_sha256 }}
+          BINARY: ${{ matrix.versitygw_binary }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$ARCHIVE" \
+            "https://github.com/versity/versitygw/releases/download/v1.12.0/$ARCHIVE"
+          echo "$SHA256  $ARCHIVE" | sha256sum --check --strict -
+          case "$ARCHIVE" in
+            *.zip) 7z x -y "$ARCHIVE" > /dev/null ;; # the Windows runner has no unzip
+            *) tar -xzf "$ARCHIVE" ;;
+          esac
+          "./$BINARY" --version
+          echo "KAURI_TEST_VERSITYGW=$RUNNER_TEMP/$BINARY" >> "$GITHUB_ENV"
+
       - name: go test
         run: go test -race ./...
 
@@ -108,9 +133,9 @@ jobs:
       # really run, so check the output as well as the exit code.
       - name: Prove the required tests ran
         run: |
-          prove() {
+          prove() { # package, pattern for -run, any other go test flags
             local log="$RUNNER_TEMP/proof.log"
-            go test -race -count=1 -v -run "$2" "$1" | tee "$log"
+            go test -race -count=1 -v "$1" -run "${@:2}" | tee "$log"
             if grep -q -e '--- SKIP' "$log"; then
               echo "::error::A required test was skipped: $2"
               exit 1
@@ -121,9 +146,14 @@ jobs:
             fi
           }
           prove ./internal/repo '^TestStockKopiaRestoresKauriBackup$'
+          prove ./internal/repo '^TestStockKopiaRestoresKauriBackupFromS3$'
           if [ "$RUNNER_OS" = Windows ]; then
             prove ./internal/repo '^TestVSS'
             prove ./internal/smb '^TestLocalSystemServiceBacksUpToShare$'
+            # The skipped one checks Unix permissions.
+            prove ./internal/repo '^TestS3' -skip '^TestS3CredentialsOnDiskAreOnlyForTheOwner$'
+          else
+            prove ./internal/repo '^TestS3'
           fi
 
   cross-compile:
