@@ -27,12 +27,12 @@ const serviceName = "kauri-smb-test"
 type job struct {
 	Share, User, Password string
 	Dir                   string // local folder for the source, state and result
+	Do                    string // backUp, leaveLogin or tryWrongPassword
 }
 
 type result struct {
 	Account   string // SID the service ran as
 	FileOwner string // SID that owns a file it made on the share
-	WrongKey  string // error from logging in with a wrong password
 	Err       string
 }
 
@@ -60,7 +60,17 @@ func (s service) Execute(_ []string, _ <-chan svc.ChangeRequest, status chan<- s
 		return false, 1
 	}
 	var r result
-	if err := useShare(j, &r); err != nil {
+	switch j.Do {
+	case "backUp":
+		err = useShare(j, &r)
+	case "leaveLogin":
+		err = smb.Connect(j.Share, j.User, j.Password)
+	case "tryWrongPassword":
+		err = tryWrongPassword(j)
+	default:
+		err = fmt.Errorf("unknown job %q", j.Do)
+	}
+	if err != nil {
 		r.Err = err.Error()
 	}
 	data, err = json.Marshal(r)
@@ -75,6 +85,19 @@ func (s service) Execute(_ []string, _ <-chan svc.ChangeRequest, status chan<- s
 	return false, 0
 }
 
+// tryWrongPassword reports an error unless Windows checked the password and
+// refused it. Any other refusal says nothing about the password.
+func tryWrongPassword(j job) error {
+	err := smb.Connect(j.Share, j.User, j.Password+"x")
+	if err == nil {
+		return errors.New("a wrong password was accepted")
+	}
+	if !errors.Is(err, windows.ERROR_LOGON_FAILURE) && !errors.Is(err, windows.ERROR_INVALID_PASSWORD) {
+		return fmt.Errorf("a wrong password was refused for another reason: %w", err)
+	}
+	return nil
+}
+
 func useShare(j job, r *result) error {
 	me, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -82,10 +105,8 @@ func useShare(j job, r *result) error {
 	}
 	r.Account = me.User.Sid.String()
 
-	if err := smb.Connect(j.Share, j.User, j.Password+"x"); err == nil {
-		return errors.New("a wrong password was accepted")
-	} else {
-		r.WrongKey = err.Error()
+	if err := tryWrongPassword(j); err != nil {
+		return err
 	}
 	if err := smb.Connect(j.Share, j.User, j.Password); err != nil {
 		return err
@@ -105,6 +126,20 @@ func useShare(j job, r *result) error {
 	}
 	r.FileOwner = owner.String()
 
+	if err := backUpAndRestore(j, target); err != nil {
+		return err
+	}
+
+	if err := smb.Disconnect(j.Share); err != nil {
+		return err
+	}
+	if _, err := os.Stat(target); err == nil {
+		return errors.New("the share can still be read after logging out")
+	}
+	return nil
+}
+
+func backUpAndRestore(j job, target string) error {
 	ctx := context.Background()
 	key, err := recoverykey.Generate()
 	if err != nil {
@@ -134,15 +169,7 @@ func useShare(j job, r *result) error {
 // file server. This needs administrator rights and a share that only the given
 // user can open.
 func TestLocalSystemServiceBacksUpToShare(t *testing.T) {
-	j := job{
-		Share:    os.Getenv("KAURI_TEST_SMB_SHARE"),
-		User:     os.Getenv("KAURI_TEST_SMB_USER"),
-		Password: os.Getenv("KAURI_TEST_SMB_PASSWORD"),
-		Dir:      t.TempDir(),
-	}
-	if j.Share == "" {
-		t.Skip("KAURI_TEST_SMB_SHARE is not set")
-	}
+	j := newJob(t, "backUp")
 	const content = "over the network"
 	if err := os.Mkdir(filepath.Join(j.Dir, "source"), 0o700); err != nil {
 		t.Fatal(err)
@@ -150,19 +177,8 @@ func TestLocalSystemServiceBacksUpToShare(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(j.Dir, "source", "f.txt"), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(j)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobFile := filepath.Join(j.Dir, "job.json")
-	if err := os.WriteFile(jobFile, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	r := runService(t, jobFile, filepath.Join(j.Dir, "result.json"))
-	if r.Err != "" {
-		t.Fatalf("in the service: %s", r.Err)
-	}
+	r := runService(t, j)
 	const localSystem = "S-1-5-18"
 	if r.Account != localSystem {
 		t.Errorf("the service ran as %s, want LocalSystem", r.Account)
@@ -174,15 +190,46 @@ func TestLocalSystemServiceBacksUpToShare(t *testing.T) {
 	if r.FileOwner != user.String() {
 		t.Errorf("files on the share belong to %s, want %s", r.FileOwner, user)
 	}
-	t.Logf("wrong password: %s", r.WrongKey)
 	got, err := os.ReadFile(filepath.Join(j.Dir, "restored", "f.txt"))
 	if err != nil || string(got) != content {
 		t.Errorf("restored %q, %v", got, err)
 	}
 }
 
-func runService(t *testing.T, jobFile, resultFile string) result {
+// A login outlives the service that made it. It must not hide that the password
+// has since changed or was typed wrong.
+func TestLocalSystemServiceIgnoresOldLogin(t *testing.T) {
+	runService(t, newJob(t, "leaveLogin"))
+	runService(t, newJob(t, "tryWrongPassword"))
+}
+
+func newJob(t *testing.T, do string) job {
 	t.Helper()
+	j := job{
+		Share:    os.Getenv("KAURI_TEST_SMB_SHARE"),
+		User:     os.Getenv("KAURI_TEST_SMB_USER"),
+		Password: os.Getenv("KAURI_TEST_SMB_PASSWORD"),
+		Dir:      t.TempDir(),
+		Do:       do,
+	}
+	if j.Share == "" {
+		t.Skip("KAURI_TEST_SMB_SHARE is not set")
+	}
+	return j
+}
+
+// runService runs the job as a LocalSystem service and fails the test if the
+// job fails.
+func runService(t *testing.T, j job) result {
+	t.Helper()
+	data, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobFile := filepath.Join(j.Dir, "job.json")
+	if err := os.WriteFile(jobFile, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -214,13 +261,16 @@ func runService(t *testing.T, jobFile, resultFile string) result {
 			t.Fatal("the service didn't finish")
 		}
 	}
-	data, err := os.ReadFile(resultFile)
+	data, err = os.ReadFile(filepath.Join(j.Dir, "result.json"))
 	if err != nil {
 		t.Fatalf("the service left no result: %v", err)
 	}
 	var r result
 	if err := json.Unmarshal(data, &r); err != nil {
 		t.Fatal(err)
+	}
+	if r.Err != "" {
+		t.Fatalf("in the service, doing %s: %s", j.Do, r.Err)
 	}
 	return r
 }
