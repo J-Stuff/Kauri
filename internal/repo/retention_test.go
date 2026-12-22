@@ -323,6 +323,36 @@ func TestLongBackupDoesNotDeleteOldBackups(t *testing.T) {
 	h.assertManifests(t, want...)
 }
 
+// A computer that was renamed passes the name it had before, so that its older
+// backups and the upkeep of the repository stay its own.
+func TestComputerNameIsTheOneGiven(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg, id := createRepo(t)
+	cfg.Computer = "name-from-before"
+	src := t.TempDir()
+	write(t, filepath.Join(src, "file"), []byte("x"))
+	r := openRepo(t, cfg, id)
+	backup(t, r, src)
+	latest := backup(t, r, src)
+	man, err := snapshot.LoadSnapshot(ctx, openKopia(t, cfg, id), manifest.ID(latest.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if man.Source.Host != cfg.Computer {
+		t.Errorf("the backup is from %q, want %q", man.Source.Host, cfg.Computer)
+	}
+	if n, err := r.Prune(ctx, src, repo.Retention{Latest: 1}); n != 1 || err != nil {
+		t.Errorf("Prune = %d, %v, want 1 deleted", n, err)
+	}
+	if err := r.Maintain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := owner(t, cfg, id), "kauri@"+cfg.Computer; got != want {
+		t.Errorf("owner = %q, want %q", got, want)
+	}
+}
+
 func schedule(t *testing.T, cfg repo.Config, id string) *maintenance.Schedule {
 	t.Helper()
 	s, err := maintenance.GetSchedule(context.Background(), openKopia(t, cfg, id))

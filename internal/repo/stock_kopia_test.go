@@ -57,7 +57,7 @@ func stockKopiaRestores(t *testing.T, cfg repo.Config, id string, env []string, 
 	}
 	dest := filepath.Join(t.TempDir(), "restored")
 	kopia("snapshot", "restore", b.ID, dest)
-	assertSameTree(t, src, dest)
+	assertSameTreeFromKopia(t, src, dest)
 	kopia("snapshot", "verify", "--verify-files-percent=100")
 }
 
@@ -72,8 +72,15 @@ func TestStockKopiaRestoresAfterPruneAndMaintenance(t *testing.T) {
 
 	dest := filepath.Join(t.TempDir(), "restored")
 	kopia("snapshot", "restore", kept.ID, dest)
-	assertSameTree(t, src, dest)
+	assertSameTreeFromKopia(t, src, dest)
 	kopia("snapshot", "verify", "--verify-files-percent=100")
+}
+
+// assertSameTreeFromKopia ignores folder times: the kopia tool gives a restored
+// folder the time of the newest thing in it, not the one stored in the backup.
+func assertSameTreeFromKopia(t *testing.T, want, got string) {
+	t.Helper()
+	compareTrees(t, want, got, false)
 }
 
 // stockKopia connects the official tool to a repository that already exists,

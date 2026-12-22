@@ -27,10 +27,12 @@ Known limitations:
   mount it. Disks in a ZFS pool aren't recognized, only their folder is.
 - Windows allows one login for each file server, so Kauri can't use two different
   users on the same server at once.
-- A restored folder gets the modified time of the newest file inside it, not its
-  own. File times are restored exactly.
-- If a computer's name changes, its older backups are no longer deleted by the
-  job's rules.
+- The `kopia` tool gives a restored folder the modified time of the newest file
+  inside it. Kauri restores the folder's own time.
+- Each computer that shares a repository needs its own name. Kauri remembers the
+  name a computer had when it got its first repository. If you copy a computer
+  after that, both use that name, and a job's rules for deleting old backups count
+  the backups of both as one.
 - On Linux, Kauri refuses to back up `/` as a whole, because `/proc` and `/sys`
   are in it. List the folders you need instead, such as `/home` and `/etc`.
 - If a mounted network folder on Linux stops answering, a backup can wait for it

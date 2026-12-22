@@ -92,12 +92,16 @@ func sourceTree(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
-	if err := os.Chtimes(filepath.Join(root, "empty.txt"), old, old); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Chmod(filepath.Join(root, "docs", "read-only.txt"), 0o444); err != nil {
 		t.Fatal(err)
+	}
+	// The folders come last, and are older than the files in them.
+	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	for i, name := range []string{"empty.txt", "docs", "empty dir", "."} {
+		mtime := old.AddDate(i, 0, 0)
+		if err := os.Chtimes(filepath.Join(root, name), mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return root
 }
@@ -142,6 +146,11 @@ func readTree(t *testing.T, root string) map[string]entry {
 
 func assertSameTree(t *testing.T, want, got string) {
 	t.Helper()
+	compareTrees(t, want, got, true)
+}
+
+func compareTrees(t *testing.T, want, got string, folderTimes bool) {
+	t.Helper()
 	w, g := readTree(t, want), readTree(t, got)
 	for p, we := range w {
 		ge, ok := g[p]
@@ -152,9 +161,7 @@ func assertSameTree(t *testing.T, want, got string) {
 			t.Errorf("%q has different contents", p)
 		case we.mode != ge.mode:
 			t.Errorf("%q mode = %v, want %v", p, ge.mode, we.mode)
-		case we.mode.IsDir():
-			// Known limitation: Kopia stores a folder's modified time but
-			// restores the newest time found inside the folder instead.
+		case we.mode.IsDir() && !folderTimes:
 		case !we.mtime.Equal(ge.mtime):
 			t.Errorf("%q modified %v, want %v", p, ge.mtime, we.mtime)
 		}

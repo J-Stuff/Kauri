@@ -179,8 +179,8 @@ func (k Retention) policy() *policy.RetentionPolicy {
 //
 // One machine maintains a repository: the first to call Maintain, or the one
 // set with the kopia tool. On any other machine Maintain does nothing and
-// returns nil. If the owner is gone for good, or its host name changed, nothing
-// is freed until "kopia maintenance set --owner" names a new one.
+// returns nil. If the owner is gone for good, or its Config.Computer changed,
+// nothing is freed until "kopia maintenance set --owner" names a new one.
 func (r *Repo) Maintain(ctx context.Context) error { return r.watch.run(ctx, r.maintain) }
 
 func (r *Repo) maintain(ctx context.Context) error {

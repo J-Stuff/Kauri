@@ -67,6 +67,11 @@ type Config struct {
 	// only by its owner. Windows has no such permission: there, the folder must
 	// itself be closed to other users.
 	StateDir string
+
+	// Computer is the name backups are filed under. Prune only looks at backups
+	// with the same name, so keep it when the computer is renamed. Empty means
+	// the host name.
+	Computer string
 }
 
 // Repo is an open repository. After ErrTargetNotResponding, or ErrTargetMissing
@@ -182,9 +187,11 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	if isZero(key) {
 		return nil, "", ErrWrongKey
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		return nil, "", err
+	host := cfg.Computer
+	if host == "" {
+		if host, err = os.Hostname(); err != nil {
+			return nil, "", err
+		}
 	}
 	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
@@ -347,7 +354,7 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 	if err := out.Init(ctx); err != nil {
 		return err
 	}
-	if _, err := restore.Entry(ctx, r.rep, out, root, restore.Options{
+	if _, err := restore.Entry(ctx, r.rep, newFolderTimes(out, r.rep, man.RootEntry), root, restore.Options{
 		// Zero would write placeholders instead of files, and report success.
 		RestoreDirEntryAtDepth: math.MaxInt32,
 	}); err != nil {

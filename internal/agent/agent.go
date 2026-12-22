@@ -153,7 +153,7 @@ func New(dir string) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Agent{
+	a := &Agent{
 		dir: dir,
 		// Rounding drops the monotonic clock, which stops while a computer
 		// sleeps and would delay jobs by that long.
@@ -163,7 +163,13 @@ func New(dir string) (*Agent, error) {
 		logins:    newLogins(),
 		volumes:   volumes{volume.Identify, volume.Place.Find, volume.OnSystemVolume},
 		state:     s,
-	}, nil
+	}
+	if s.Computer == "" && len(s.Repositories) > 0 { // from v0.1.0-beta.1
+		if err := a.update(func(*state) error { return nil }); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
 }
 
 // Status returns a copy of the current state.
@@ -673,7 +679,13 @@ func (a *Agent) open(ctx context.Context, r Repository, sec secrets, use string)
 // config gives backups and restores their own cache, because both can have the
 // repository open at the same time.
 func (a *Agent) config(r Repository, sec secrets, use string) repo.Config {
-	cfg := repo.Config{Path: r.Target.Path, StateDir: filepath.Join(a.dir, "cache", use)}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cfg := repo.Config{
+		Path:     r.Target.Path,
+		StateDir: filepath.Join(a.dir, "cache", use),
+		Computer: a.state.Computer,
+	}
 	if t := r.Target.S3; t != nil {
 		cfg.S3 = &repo.S3{
 			Endpoint: t.Endpoint, Bucket: t.Bucket, Prefix: t.Prefix, Region: t.Region,

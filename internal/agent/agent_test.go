@@ -318,6 +318,47 @@ func TestSecretsStayOutOfStateAndStatus(t *testing.T) {
 	}
 }
 
+// Backups are filed under the computer's name. If that changed with the
+// computer's, the job's rules would no longer reach the older ones.
+func TestComputerKeepsItsFirstName(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	a := newAgent(t, dir)
+	if a.state.Computer != "" {
+		t.Error("the name was fixed before there was a repository, so copies of this computer would share it")
+	}
+	addRepository(t, a, "disk")
+	r := *a.Status().repository("disk")
+	if got := newAgent(t, dir).config(r, secrets{}, "backup").Computer; got != host {
+		t.Errorf("after a restart, Computer = %q, want %q", got, host)
+	}
+
+	for name, tc := range map[string]struct{ saved, want string }{
+		"renamed since":          {"name-from-before", "name-from-before"},
+		"saved by v0.1.0-beta.1": {"", host},
+	} {
+		if err := a.update(func(s *state) error { s.Computer = "placeholder"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "state.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, strings.Replace(string(data), "placeholder", tc.saved, 1))
+		b := newAgent(t, dir)
+		if got := b.config(r, secrets{}, "backup").Computer; got != tc.want {
+			t.Errorf("%s: Computer = %q, want %q", name, got, tc.want)
+		}
+		if saved, err := loadState(dir); err != nil || saved.Computer != tc.want {
+			t.Errorf("%s: state.json has %q, %v, want %q", name, saved.Computer, err, tc.want)
+		}
+	}
+}
+
 // Starting with an empty state would silently stop every backup.
 func TestDamagedStateIsAnError(t *testing.T) {
 	dir := t.TempDir()
