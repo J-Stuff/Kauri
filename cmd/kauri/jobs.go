@@ -28,6 +28,10 @@ func jobSet(args []string) error {
 		j.Sources = append(j.Sources, path)
 		return err
 	})
+	o.Func("exclude", "", func(s string) error {
+		j.Exclude = append(j.Exclude, s)
+		return nil
+	})
 	o.Func("schedule", "", func(s string) (err error) {
 		j.Schedule, err = agent.ParseSchedule(s)
 		return err
@@ -50,7 +54,14 @@ func jobSet(args []string) error {
 		return err
 	}
 	fmt.Printf("Job %s: schedule %s, keeps %s backups.\n", j.Name, j.Schedule, j.Keep)
+	showExclude(j)
 	return nil
+}
+
+func showExclude(j agent.Job) {
+	if len(j.Exclude) > 0 {
+		fmt.Printf("Job %s leaves out: %s\n", j.Name, show(strings.Join(j.Exclude, "  ")))
+	}
 }
 
 func jobRemove(args []string) error {
@@ -178,7 +189,13 @@ func status(args []string) error {
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", j.Name, j.Repository, j.Schedule, j.Keep, last, good)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, j := range s.Jobs {
+		showExclude(j)
+	}
+	return nil
 }
 
 func outcome(r agent.Run) string {

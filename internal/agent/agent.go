@@ -72,6 +72,7 @@ type Job struct {
 	Name       string   `json:"name"`
 	Repository string   `json:"repository"`
 	Sources    []string `json:"sources"`
+	Exclude    []string `json:"exclude,omitempty"` // see repo.BackupOptions
 	Schedule   Schedule `json:"schedule"`
 
 	// RequireSnapshot reads from a filesystem snapshot, and fails without one.
@@ -312,6 +313,23 @@ func (a *Agent) ForgetRepository(name string) error {
 	return deleteSecrets(a.dir, name)
 }
 
+// checkExclude also refuses a full path to something in a source. Patterns start
+// from the source, so it would leave nothing out.
+func checkExclude(patterns, sources []string) error {
+	if err := repo.CheckExclude(patterns); err != nil {
+		return err
+	}
+	for _, p := range patterns {
+		for _, s := range sources {
+			full := strings.TrimSuffix(filepath.ToSlash(s), "/") + "/"
+			if strings.HasPrefix(strings.TrimPrefix(p, "!")+"/", full) {
+				return fmt.Errorf("can't exclude %q: write it from %s on, such as /cache", p, s)
+			}
+		}
+	}
+	return nil
+}
+
 // SetJob adds a job, or replaces the one with the same name.
 func (a *Agent) SetJob(j Job) error {
 	if err := checkName(j.Name); err != nil {
@@ -335,6 +353,9 @@ func (a *Agent) SetJob(j Job) error {
 		if err := repo.CheckSource(s); err != nil {
 			return err
 		}
+	}
+	if err := checkExclude(j.Exclude, sources); err != nil {
+		return err
 	}
 	if err := j.Keep.Check(); err != nil {
 		return err
@@ -478,7 +499,7 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 	}
 	var errs, warnings []error
 	for _, source := range sources {
-		b, err := opened.Backup(ctx, source, repo.BackupOptions{RequireSnapshot: job.RequireSnapshot})
+		b, err := opened.Backup(ctx, source, repo.BackupOptions{RequireSnapshot: job.RequireSnapshot, Exclude: job.Exclude})
 		res := Result{
 			Source: source, Start: run.Start, BackupID: b.ID, Files: b.Files, Bytes: b.Bytes,
 			ProblemCount: b.ProblemCount, Problems: b.Problems,

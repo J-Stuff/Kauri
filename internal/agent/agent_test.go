@@ -230,6 +230,9 @@ func TestSetJobRefuses(t *testing.T) {
 		"around, by a link":     {Name: "j", Repository: "disk", Sources: []string{link}},
 		"inside the repository": {Name: "j", Repository: "disk", Sources: []string{inside}},
 		"same source twice":     {Name: "j", Repository: "disk", Sources: []string{ok, ok + string(filepath.Separator)}},
+		"unreadable exclude":    {Name: "j", Repository: "disk", Sources: []string{ok}, Exclude: []string{"*.tmp", "[ab"}},
+		"exclude by full path":  {Name: "j", Repository: "disk", Sources: []string{ok}, Exclude: []string{filepath.ToSlash(ok) + "/cache"}},
+		"exclude the source":    {Name: "j", Repository: "disk", Sources: []string{ok}, Exclude: []string{filepath.ToSlash(ok)}},
 	} {
 		if name == "around, by a link" {
 			if _, err := os.Lstat(link); err != nil {

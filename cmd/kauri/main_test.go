@@ -173,6 +173,34 @@ func write(t *testing.T, path, content string) {
 	}
 }
 
+func TestExclude(t *testing.T) {
+	c := startService(t)
+	c.repository("disk")
+	docs := filepath.Join(c.dir, "docs")
+	if err := os.MkdirAll(filepath.Join(docs, "cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"keep.txt", "a.tmp", "cache/b.txt"} {
+		write(t, filepath.Join(docs, filepath.FromSlash(name)), "x")
+	}
+	setJob := []string{"job", "set", "docs", "--repo", "disk", "--source", "docs"}
+	c.mustFail("exclude", "", append(setJob, "--exclude", "[ab")...)
+	out := c.must("", append(setJob, "--exclude", "*.tmp", "--exclude", "/cache/")...)
+	if !strings.Contains(out, "*.tmp") || !strings.Contains(out, "/cache/") {
+		t.Errorf("job set doesn't say what is left out:\n%s", out)
+	}
+	if out := c.must("", "status"); !strings.Contains(out, "*.tmp") || !strings.Contains(out, "/cache/") {
+		t.Errorf("status doesn't say what is left out:\n%s", out)
+	}
+	c.must("", "backup", "docs")
+	id := idPattern.FindString(c.must("", "backups", "disk"))
+	c.must("", "restore", "disk", id, "restored")
+	entries, err := os.ReadDir(filepath.Join(c.dir, "restored"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "keep.txt" {
+		t.Errorf("restored %v, %v; want only keep.txt", entries, err)
+	}
+}
+
 func TestFromFirstRunToRestore(t *testing.T) {
 	c := startService(t)
 	for _, dir := range []string{"target", "docs"} {

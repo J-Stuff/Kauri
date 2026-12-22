@@ -45,11 +45,18 @@ prompt opened with "Run as administrator".
   kauri job set NAME --repo REPO --source FOLDER [--source FOLDER]...
       [--schedule "daily 02:00" | "every 6h" | manual] [--require-snapshot]
       [--keep-latest N] [--keep-hourly N] [--keep-daily N] [--keep-weekly N]
-      [--keep-monthly N] [--keep-annual N]
+      [--keep-monthly N] [--keep-annual N] [--exclude PATTERN]...
 
     Without a --keep option every backup is kept. With any, a good backup is
     followed by deleting those of the same folder that no option covers.
     Setting a job again replaces all of its options.
+
+    --exclude leaves files out, with patterns like those in a .gitignore file.
+    Quote them, use / between folders, and mind upper and lower case:
+      "*.tmp"    these files, in every folder
+      "cache/"   every folder with this name
+      "/cache"   only the one directly in the source folder
+      "!a.tmp"   but do back this up, after a pattern that leaves it out
 
   kauri job remove NAME                         its backups stay
 

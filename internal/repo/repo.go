@@ -99,6 +99,11 @@ type BackupOptions struct {
 	// RequireSnapshot reads from a filesystem snapshot (VSS on Windows) and
 	// fails the backup if one can't be made.
 	RequireSnapshot bool
+
+	// Exclude lists files and folders to leave out, as patterns in the format of
+	// a .gitignore file. They start from the source folder, and upper and lower
+	// case differ on every system. See CheckExclude.
+	Exclude []string
 }
 
 // RestoreOptions changes how a restore treats existing files.
@@ -226,6 +231,9 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		// Kopia ignores the setting on other systems instead of failing.
 		return Backup{}, ErrSnapshotUnsupported
 	}
+	if err := CheckExclude(opt.Exclude); err != nil {
+		return Backup{}, err
+	}
 	source, err := filepath.Abs(source)
 	if err != nil {
 		return Backup{}, err
@@ -252,7 +260,7 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		u := upload.NewUploader(keepBackups{w})
 		u.CheckpointInterval = checkpointInterval
 		// Kopia would otherwise skip files named by any .kopiaignore.
-		u.DisableIgnoreRules = true
+		u.DisableIgnoreRules = len(opt.Exclude) == 0
 		defer context.AfterFunc(ctx, u.Cancel)()
 
 		man, err = u.Upload(ctx, dir, backupPolicy(opt), si, previous...)
@@ -433,7 +441,7 @@ func openError(err error) error {
 // backupPolicy is used instead of any policy stored in the repository, so that
 // nothing outside Kauri changes what gets backed up.
 func backupPolicy(opt BackupOptions) *policy.Tree {
-	p := *policy.DefaultPolicy
+	p := *excludePolicy(opt.Exclude)
 	p.CompressionPolicy.CompressorName = "zstd"
 	if runtime.GOOS == "windows" {
 		// Report junctions and other links Kopia can't store. Elsewhere the
@@ -443,7 +451,7 @@ func backupPolicy(opt BackupOptions) *policy.Tree {
 	if opt.RequireSnapshot {
 		p.OSSnapshotPolicy.VolumeShadowCopy.Enable = policy.NewOSSnapshotMode(policy.OSSnapshotAlways)
 	}
-	return policy.BuildTree(nil, &p)
+	return sourcePolicy(&p)
 }
 
 func toBackup(m *snapshot.Manifest) Backup {

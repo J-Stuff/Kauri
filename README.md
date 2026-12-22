@@ -15,8 +15,8 @@ it safely, and lists what hasn't been tested.
 
 What works today is a background service and a command line that controls it.
 They back up folders to a local folder, a file share or S3-compatible storage, on
-a schedule if you like, delete old backups by the rules you set, and restore. S3
-has only been tested with one server, VersityGW.
+a schedule if you like, leave out files you name, delete old backups by the rules
+you set, and restore. S3 has only been tested with one server, VersityGW.
 
 Known limitations:
 
@@ -58,6 +58,13 @@ On Windows, a file share works too. Kauri asks for the password:
 
 ```sh
 kauri repo create nas --path \\nas\backup\kauri --smb-user NAS\me --kit recovery-kit.txt
+```
+
+A job can leave files out, with patterns like those in a `.gitignore` file:
+
+```sh
+sudo ./kauri job set docs --repo disk --source ~/Documents \
+    --exclude "*.tmp" --exclude "node_modules/"
 ```
 
 The target folder must exist and be empty. The recovery kit holds the only key
