@@ -54,6 +54,9 @@ func Connect(share, user, password string) error {
 }
 
 // Disconnect logs out of a share. It fails if files on the share are open.
+// Windows keeps the connection for a while after the last use, so this process
+// can still read and write there for some seconds: don't rely on Disconnect to
+// cut off access at once.
 func Disconnect(share string) error {
 	name, err := windows.UTF16PtrFromString(share)
 	if err != nil {
