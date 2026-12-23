@@ -88,7 +88,10 @@ func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, e
 			if m == newest || m == best { // whatever the rules say
 				continue
 			}
-			if len(m.RetentionReasons) > 0 || len(m.Pins) > 0 {
+			// Kopia's rules keep recent checkpoints, also one that was still
+			// being saved when its backup finished. That one starts with it.
+			leftover := !completed && newest != nil && !m.StartTime.After(newest.StartTime)
+			if len(m.RetentionReasons) > 0 && !leftover || len(m.Pins) > 0 {
 				continue
 			}
 			if err := w.DeleteManifest(ctx, m.ID); err != nil {

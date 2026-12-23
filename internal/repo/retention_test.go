@@ -290,6 +290,23 @@ func TestPruneKeepsPinnedBackups(t *testing.T) {
 
 // Kopia applies its own default retention, 10 latest and so on, each time a
 // long backup saves a checkpoint. Not parallel: it changes a package variable.
+// Kopia doesn't wait for a checkpoint that is being saved when the backup
+// finishes, so it can look newer than the backup it belongs to.
+func TestPruneRemovesACheckpointSavedAfterItsBackup(t *testing.T) {
+	h := newHistory(t)
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	late := func(m *snapshot.Manifest) { m.EndTime = m.StartTime.Add(2 * time.Minute) }
+	done := h.add(t, start)
+	h.add(t, start, checkpoint, late)
+	h.prune(t, h.src, repo.Retention{Latest: 100})
+	h.assertManifests(t, done)
+
+	// One of a backup that didn't finish is where the next one goes on.
+	unfinished := h.add(t, start.Add(time.Hour), checkpoint, late)
+	h.prune(t, h.src, repo.Retention{Latest: 100})
+	h.assertManifests(t, done, unfinished)
+}
+
 func TestLongBackupDoesNotDeleteOldBackups(t *testing.T) {
 	h := newHistory(t)
 	h.src = sourceTree(t)
