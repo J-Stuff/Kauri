@@ -23,7 +23,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -245,7 +245,10 @@ jobs:
           echo "KAURI_TEST_VERSITYGW=$RUNNER_TEMP/$BINARY" >> "$GITHUB_ENV"
 
       - name: go test
-        run: go test -race ./...
+        # Every test that opens a repository derives its key, which is slow on
+        # purpose, and more so with -race. That takes some packages more than
+        # Go's default limit of 10 minutes.
+        run: go test -race -timeout 30m ./...
 
       # A skipped or missing test passes in a normal run. These proofs must
       # really run, so check the output as well as the exit code.
