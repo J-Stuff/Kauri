@@ -288,8 +288,10 @@ jobs:
             prove ./internal/repo '^TestS3'
             prove ./internal/agent '^TestMountedFileShare$'
             prove ./internal/repo '^TestSystemFoldersAreRefused$'
-            # Only root can make snapshots.
-            prove ./internal/agent '^TestRealSnapshots$' -exec 'sudo -n -E'
+            # Only root can make snapshots. Not every sudo can pass on the
+            # whole environment, so name what the test needs.
+            prove ./internal/agent '^TestRealSnapshots$' \
+              -exec "sudo -n env 'KAURI_TEST_SNAPSHOTS=$KAURI_TEST_SNAPSHOTS'"
           fi
 
   cross-compile:
