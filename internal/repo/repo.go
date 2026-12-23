@@ -226,8 +226,9 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 		MetadataCacheSizeBytes: 500 << 20,
 	}
 	if cfg.ReadOnly {
+		// An old cache only takes up space, so it's no reason not to restore.
 		if err := os.RemoveAll(cache.CacheDirectory); err != nil {
-			return nil, "", err
+			slog.Warn("an old cache couldn't be deleted", "error", err)
 		}
 		// A cache size of zero turns off all of Kopia's caches. It can't leave
 		// out only the one with file contents.

@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -120,7 +119,9 @@ func readTree(t *testing.T, root string) map[string]entry {
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
+		// Not d.Info: on Windows that has the times from the listing of the
+		// parent folder, which can be out of date.
+		info, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
@@ -508,7 +509,14 @@ func TestRestoreIsOnlyAtomicWhereFilesExist(t *testing.T) {
 func TestReadOnlyKeepsNoCache(t *testing.T) {
 	t.Parallel()
 	cfg, id := createRepo(t)
-	b := backup(t, openRepo(t, cfg, id), sourceTree(t))
+	w, err := repo.Open(context.Background(), cfg, id, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := backup(t, w, sourceTree(t))
+	if err := w.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	cache := filepath.Join(cfg.StateDir, id+".cache")
 	if _, err := os.Stat(cache); err != nil {
 		t.Fatalf("a backup keeps a cache: %v", err)
@@ -525,6 +533,29 @@ func TestReadOnlyKeepsNoCache(t *testing.T) {
 		if p != "." && p != id+".config" {
 			t.Errorf("%s was left in the state folder", p)
 		}
+	}
+}
+
+// An old cache that can't be deleted only takes up space. It must not be what
+// stops someone from getting their files back.
+func TestRestoreWhenTheOldCacheCannotBeDeleted(t *testing.T) {
+	t.Parallel()
+	cfg, id := createRepo(t)
+	src := sourceTree(t)
+	b := backup(t, openRepo(t, cfg, id), src) // still open: enough on Windows
+	cache := filepath.Join(cfg.StateDir, id+".cache")
+	if err := os.Chmod(cache, 0o500); err != nil { // enough elsewhere
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(cache, 0o700) }) //nolint:errcheck // so that it can be deleted
+	cfg.ReadOnly = true
+	dest := filepath.Join(t.TempDir(), "restored")
+	if err := openRepo(t, cfg, id).Restore(context.Background(), b.ID, dest, repo.RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	assertSameTree(t, src, dest)
+	if _, err := os.Stat(cache); err != nil && os.Geteuid() != 0 {
+		t.Errorf("this test needs a cache that can't be deleted: %v", err)
 	}
 }
 
@@ -614,7 +645,18 @@ func TestReadOnly(t *testing.T) {
 	if err := r.Close(ctx); err != nil {
 		t.Errorf("Close: %v", err)
 	}
-	if after := readTree(t, cfg.Path); !reflect.DeepEqual(before, after) {
-		t.Errorf("the repository changed: it had %d files and folders, and now has %d", len(before), len(after))
+	after := readTree(t, cfg.Path)
+	for p, was := range before {
+		if now, ok := after[p]; !ok {
+			t.Errorf("%s is gone from the repository", p)
+		} else if now != was {
+			t.Errorf("%s changed in the repository: mode %v, time %v, %d bytes; now mode %v, time %v, %d bytes",
+				p, was.mode, was.mtime, len(was.data), now.mode, now.mtime, len(now.data))
+		}
+	}
+	for p := range after {
+		if _, ok := before[p]; !ok {
+			t.Errorf("%s is new in the repository", p)
+		}
 	}
 }
