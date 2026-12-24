@@ -76,7 +76,7 @@ func TestCheck(t *testing.T) {
 func TestCheckWithoutBackups(t *testing.T) {
 	c := startService(t)
 	c.repository("disk")
-	kit := cli{t: t, bin: buildForAnyone(t), address: serviceAddress(t.TempDir()), dir: t.TempDir()}
+	kit := cli{t: t, bin: buildForAnyone(t), dir: t.TempDir()}
 	withKit := []string{"check", "--kit", filepath.Join(c.dir, "disk.txt")}
 	c.mustFail("holds no backups", "", "check", "disk")
 	kit.mustFail("holds no backups", "", withKit...)
