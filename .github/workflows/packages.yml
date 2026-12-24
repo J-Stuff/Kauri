@@ -202,6 +202,69 @@ jobs:
           rule YES
           prove yes
 
+  # The other tests upgrade from a build of the same code. People have the first
+  # beta, so upgrade from the files that were published too.
+  upgrade:
+    name: Upgrade from the first beta (${{ matrix.kind }})
+    needs: [linux, windows]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The sums are those in the SHA256SUMS file of the release.
+        include:
+          - kind: deb
+            os: ubuntu-latest
+            artifact: installers-linux-amd64
+            old: kauri_0.1.0-beta.1_amd64.deb
+            sha256: d4060eb989726ff932ec84e8c571b06fdebfca7b054aeabdaa9ea37b939b59d5
+          - kind: rpm
+            os: ubuntu-latest
+            artifact: installers-linux-amd64
+            old: kauri-0.1.0-beta.1-1.x86_64.rpm
+            sha256: 5ab030f4574c918e04c6e0fe7185d2bff41b58a59b0f5be62e4aef7701f1f867
+          # To Windows this one has the version 0.1.0, as later betas do.
+          - kind: msi
+            os: windows-latest
+            artifact: installers-windows
+            old: kauri_0.1.0-beta.1_amd64.msi
+            sha256: 7466ea4aca35657bd83c43c409fb33989318ec8307e82072d54934a94a2edf82
+    env:
+      OLD: ${{ matrix.old }}
+      SHA256: ${{ matrix.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: Download the first beta
+        run: |
+          mkdir beta1
+          cd beta1
+          curl --fail --silent --show-error --location --retry 3 --remote-name \
+            "https://github.com/J-Stuff/Kauri/releases/download/v0.1.0-beta.1/$OLD"
+          echo "$SHA256  $OLD" | sha256sum --check --strict -
+      - name: Try the .deb
+        if: matrix.kind == 'deb'
+        run: sudo packaging/test-install.sh "beta1/$OLD" dist/*.deb
+      # As in the linux job.
+      - name: Try the .rpm
+        if: matrix.kind == 'rpm'
+        run: |
+          sudo podman run --detach --name rpm --privileged --systemd=always \
+            --volume "$PWD:/kauri:ro" \
+            registry.access.redhat.com/ubi9/ubi-init@sha256:a70de0e7d0b0de57760d48e203d6ac0c2ed7d623ade2db6f4fc55d33429986f4
+          sudo podman exec rpm systemctl is-system-running --wait || true
+          sudo podman exec rpm bash -c \
+            "/kauri/packaging/test-install.sh '/kauri/beta1/$OLD' /kauri/dist/*.rpm"
+      - name: Try the .msi
+        if: matrix.kind == 'msi'
+        run: packaging/test-install.sh "beta1/$OLD" dist/*.msi
+
   windows:
     name: Installers (Windows)
     runs-on: windows-latest

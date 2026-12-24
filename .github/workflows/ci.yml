@@ -404,7 +404,8 @@ jobs:
   packages:
     uses: ./.github/workflows/packages.yml
     with:
-      version: 0.0.2-ci
+      # Newer than the first beta, because packages.yml upgrades from that.
+      version: 0.1.0-ci
 
   dco:
     name: DCO sign-off
