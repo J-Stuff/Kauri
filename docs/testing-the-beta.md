@@ -145,7 +145,7 @@ service's log, after taking out anything private, such as names of folders:
   servers VersityGW and MinIO, on the same computer
 - file shares on a real NAS: only Windows' own server and Samba, on the same
   computer
-- upgrading from the first beta: only from a test version made from the new code
+- upgrading from the first beta on an ARM processor
 - backups of more than about 5 GB or 100,000 files
 - backups that take more than about an hour
 - folders of the real OneDrive, Dropbox or another cloud program: only files that a

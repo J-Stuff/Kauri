@@ -7,6 +7,7 @@ package window
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +60,7 @@ func state(j agent.JobOverview, now time.Time) (string, Level) {
 	case j.Waiting:
 		return "Waiting to start", Busy
 	case j.Damaged:
-		return "Some of its backups are damaged", Bad
+		return "There is a problem with some of its backups", Bad
 	case j.LastStart.IsZero():
 		return "Hasn't run yet", None
 	case j.Offline:
@@ -177,12 +178,12 @@ func checks(r agent.Repository) (d []Detail) {
 	c := r.Checks
 	if n := len(c.Damaged()); n > 0 {
 		full := ""
-		if c.Full != nil && len(c.Full.Damaged) > 0 {
+		if c.Full != nil && slices.ContainsFunc(c.Full.Damaged, func(d repo.DamagedBackup) bool { return !d.Missing }) {
 			full = " --full" // a quick check may not see it
 		}
-		d = append(d, Detail{"Damaged backups", fmt.Sprintf(
-			"%s can't be restored completely. To see which files, and what to do, run as administrator: kauri check %s%s",
-			plural(n, "backup", "backups"), r.Name, full)})
+		d = append(d, Detail{"Backups with a problem", fmt.Sprintf(
+			"%s damaged, missing or couldn't be read. To see which, and what to do, run as administrator: kauri check %s%s",
+			plural(n, "backup is", "backups are"), r.Name, full)})
 	}
 	if c.Failed != nil {
 		d = append(d, Detail{"The last check failed", Date(c.Failed.Start) + ": " + Show(c.Failed.Error)})

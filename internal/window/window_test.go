@@ -46,7 +46,7 @@ func TestRows(t *testing.T) {
 		{with(func(j *agent.JobOverview) { j.FilesGone, j.Problems = true, 1 }), "Most files are gone since an earlier backup", Warning},
 		{with(func(j *agent.JobOverview) { j.Failed, j.FilesGone = true, true }), "Failed today 02:00", Bad},
 		{with(func(j *agent.JobOverview) { j.CheckFailed = true }), "Backed up, but its backups couldn't be checked", Warning},
-		{with(func(j *agent.JobOverview) { j.Damaged, j.Offline, j.Failed = true, true, true }), "Some of its backups are damaged", Bad},
+		{with(func(j *agent.JobOverview) { j.Damaged, j.Offline, j.Failed = true, true, true }), "There is a problem with some of its backups", Bad},
 		{with(func(j *agent.JobOverview) { j.Damaged, j.Waiting = true, true }), "Waiting to start", Busy},
 		{with(func(j *agent.JobOverview) { j.Failed, j.Waiting = true, true }), "Waiting to start", Busy},
 		{with(func(j *agent.JobOverview) { j.Running, j.Waiting = now, true }), "Running since today 09:00", Busy},
@@ -133,10 +133,12 @@ func TestDetailsSayWhatChecksFound(t *testing.T) {
 	}{
 		"never":              {agent.Checks{}, "Last checked", nil},
 		"good":               {agent.Checks{Quick: &agent.Check{Start: now}}, "Last checked", []string{"2026-03-01 09:00"}},
-		"good, so no damage": {agent.Checks{Quick: &agent.Check{Start: now}}, "Damaged backups", nil},
-		"damage":             {agent.Checks{Quick: &agent.Check{Damaged: bad}}, "Damaged backups", []string{"2 backups can't", "kauri check disk"}},
+		"good, so no damage": {agent.Checks{Quick: &agent.Check{Start: now}}, "Backups with a problem", nil},
+		"damage":             {agent.Checks{Quick: &agent.Check{Damaged: bad}}, "Backups with a problem", []string{"2 backups are damaged, missing or couldn't be read", "kauri check disk"}},
 		"damage only a full check sees": {agent.Checks{Quick: &agent.Check{}, Full: &agent.Check{Damaged: bad[:1]}},
-			"Damaged backups", []string{"1 backup can't", "kauri check disk --full"}},
+			"Backups with a problem", []string{"1 backup is damaged, missing or couldn't be read", "kauri check disk --full"}},
+		"any check sees what is missing": {agent.Checks{Full: &agent.Check{Damaged: []repo.DamagedBackup{{ID: "k1", Missing: true}}}},
+			"Backups with a problem", []string{"1 backup is", "kauri check disk"}},
 		"failed": {agent.Checks{Failed: &agent.FailedCheck{Start: now, Error: "no\x1b"}}, "The last check failed", []string{"2026-03-01 09:00", `"no\x1b"`}},
 	} {
 		s := agent.Status{
@@ -151,6 +153,9 @@ func TestDetailsSayWhatChecksFound(t *testing.T) {
 		}
 		if (got == "") != (test.want == nil) {
 			t.Errorf("%s: %q", name, got)
+		}
+		if name == "any check sees what is missing" && strings.Contains(got, "--full") {
+			t.Errorf("%s: a full check can take hours, and isn't needed: %q", name, got)
 		}
 		for _, want := range test.want {
 			if !strings.Contains(got, want) {
