@@ -44,7 +44,9 @@ Known limitations:
 - On Linux, Kauri can't tell which files of a mounted cloud folder are only
   online, so a backup downloads them. Exclude such a folder if you don't want that.
 - Files and folders whose names end in `.kopia-entry`, or on Linux aren't valid
-  UTF-8, can't be backed up. Kauri leaves them out and names them.
+  UTF-8, can't be backed up. On Windows, neither can names that end in a dot or a
+  space, if Kauri reads the files without a snapshot. Kauri leaves all of these out
+  and names them.
 - Windows allows one login for each file server, so Kauri can't use two different
   users on the same server at once.
 - The `kopia` tool gives a restored folder the modified time of the newest file

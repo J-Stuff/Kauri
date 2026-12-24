@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ const firstFew = 10
 var (
 	errOnlineOnly = errors.New("it is only online: a cloud service has it, but this computer doesn't")
 	errReserved   = errors.New("can't back up names that end in " + localfs.ShallowEntrySuffix + ", which the backup format uses itself")
+	errAmbiguous  = errors.New("can't back up a name that ends in a dot or space: Windows takes it for the name without that")
 	errNotUTF8    = errors.New("can't back up this name: it isn't valid UTF-8, so a restore would give it another name")
 )
 
@@ -379,6 +381,9 @@ func (l *listing) Next(context.Context) (fs.Entry, error) {
 		}
 		found := l.next[0]
 		l.next = l.next[1:]
+		if name := found.Name(); runtime.GOOS == "windows" && strings.TrimRight(name, ". ") != name {
+			return missing{virtualfs.NewStaticDirectory(name, nil), errAmbiguous}, nil
+		}
 		e, err := localfs.NewEntry(filepath.Join(l.dir.Name(), found.Name()))
 		if errors.Is(err, iofs.ErrNotExist) {
 			continue // deleted meanwhile
