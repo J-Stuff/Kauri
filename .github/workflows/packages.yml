@@ -43,9 +43,10 @@ jobs:
           go-version-file: go.mod
           # Released programs never come from a cache that another run filled.
           cache: false
-      - name: Install go-licenses and nfpm
+      - name: Install go-licenses, cyclonedx-gomod and nfpm
         run: |
           go install github.com/google/go-licenses/v2@v2.0.1
+          go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
       - name: Build
         run: |
@@ -93,9 +94,10 @@ jobs:
           # Released programs never come from a cache that another run filled. Other
           # runs do use one, because Qt's bindings take long to build.
           cache: ${{ github.ref_type != 'tag' }}
-      - name: Install go-licenses and nfpm
+      - name: Install go-licenses, cyclonedx-gomod and nfpm
         run: |
           go install github.com/google/go-licenses/v2@v2.0.1
+          go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
       # The Go code of Qt's bindings is generated, and takes long to check.
       - name: go vet
@@ -278,9 +280,10 @@ jobs:
           go-version-file: go.mod
           # Released programs never come from a cache that another run filled.
           cache: false
-      - name: Install go-licenses and WiX
+      - name: Install go-licenses, cyclonedx-gomod and WiX
         run: |
           go install github.com/google/go-licenses/v2@v2.0.1
+          go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
           dotnet tool install wix --version 5.0.2 --tool-path "$RUNNER_TEMP/wix"
           cygpath -w "$RUNNER_TEMP/wix" >> "$GITHUB_PATH"
       - name: Build
