@@ -131,3 +131,34 @@ jobs:
       - name: Try the .msi
         timeout-minutes: 15 # less than the job, which would leave no log
         run: packaging/test-install.sh old/*.msi dist/*.msi
+
+  # Apart from the test above and in small steps, because an earlier version of
+  # this took the whole machine down. Then only the steps say how far it got.
+  windows-users:
+    name: Ordinary users (${{ matrix.os }})
+    needs: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-windows
+          path: dist
+      - name: Install, and make an ordinary user
+        run: packaging/test-users.sh prepare dist/*.msi
+      - name: Take the service's pipe
+        run: packaging/test-users.sh pipe
+      - name: Repair while the service is stopped
+        run: packaging/test-users.sh repair-stopped
+      - name: Repair while the service runs
+        run: packaging/test-users.sh repair
+      - name: Show what Windows noted
+        if: always()
+        run: packaging/test-users.sh show
