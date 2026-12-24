@@ -566,7 +566,11 @@ func TestRecoveryKitFile(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("the kit has mode %04o, want 0600", info.Mode().Perm())
 	}
-	c.must("", "repo", "kit", "three", "--kit", "copy.txt")
+	// An administrator prompt can be in another folder than people think.
+	out := c.must("", "repo", "kit", "three", "--kit", "copy.txt")
+	if full := filepath.Join(filepath.Base(c.dir), "copy.txt"); !strings.Contains(out, full) {
+		t.Errorf("the output doesn't say where %s is:\n%s", full, out)
+	}
 	one, _ := os.ReadFile(filepath.Join(c.dir, "three.txt"))
 	two, _ := os.ReadFile(filepath.Join(c.dir, "copy.txt"))
 	if len(one) == 0 || !bytes.Equal(one, two) {

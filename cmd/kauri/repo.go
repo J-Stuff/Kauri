@@ -212,6 +212,10 @@ func newKitFile(path string) (*os.File, error) {
 	if path == "" {
 		return nil, fmt.Errorf("%w: say where to save the recovery kit, with --kit FILE", errUsage)
 	}
+	path, err := filepath.Abs(path) // saveKit prints it
+	if err != nil {
+		return nil, err
+	}
 	return privatedir.CreateFile(path)
 }
 
