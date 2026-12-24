@@ -18,7 +18,6 @@ import (
 	"github.com/j-stuff/kauri/internal/repo"
 	kfs "github.com/kopia/kopia/fs"
 	kopia "github.com/kopia/kopia/repo"
-	"github.com/kopia/kopia/repo/blob/filesystem"
 	"github.com/kopia/kopia/repo/content"
 	"github.com/kopia/kopia/repo/maintenance"
 	"github.com/kopia/kopia/repo/manifest"
@@ -31,7 +30,7 @@ import (
 func openKopia(t *testing.T, cfg repo.Config, id string) kopia.DirectRepository {
 	t.Helper()
 	ctx := repo.Guarded(context.Background(), id)
-	st, err := filesystem.New(ctx, &filesystem.Options{Path: cfg.Path}, false)
+	st, err := repo.OpenStorage(ctx, cfg, false)
 	if err != nil {
 		t.Fatal(err)
 	}

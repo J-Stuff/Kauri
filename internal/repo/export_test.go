@@ -17,6 +17,9 @@ var CheckpointInterval = &checkpointInterval
 // before any test runs.
 func SetS3Limits(d time.Duration) { s3CheckTimeout, s3StallLimit = d, d }
 
+// OpenStorage opens the storage that holds a repository.
+var OpenStorage = openStorage
+
 // S3Error is how this package reports an error of the S3 client.
 func S3Error(err error) error { return s3Error(&s3.Options{}, err) }
 

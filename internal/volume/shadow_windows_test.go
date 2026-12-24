@@ -97,7 +97,9 @@ func TestVSSCopyIsUsedAndRemoved(t *testing.T) {
 func TestVSSOfANetworkFolder(t *testing.T) {
 	needVSS(t)
 	folder := t.TempDir()
-	share := `\\localhost\` + folder[:1] + `$` + folder[2:]
+	// Not localhost: Windows has one login for each server name, and the tests of
+	// internal/smb log in there as someone else at the same time.
+	share := `\\127.0.0.1\` + folder[:1] + `$` + folder[2:]
 	if _, err := os.Stat(share); err != nil {
 		t.Fatal(err)
 	}
