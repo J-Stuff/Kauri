@@ -144,17 +144,21 @@ func details(s agent.Status, j agent.Job, now time.Time) []Detail {
 		if r.Warning != "" {
 			d = append(d, Detail{"A problem with the snapshot", Show(r.Source) + ": " + Show(r.Warning)})
 		}
-		if r.ProblemCount == 0 {
-			continue
+		list := func(label string, count int, first []string) {
+			if more := count - len(first); more > 0 {
+				first = append(first, fmt.Sprintf("and %d more", more))
+			}
+			if count > 0 {
+				d = append(d, Detail{label, strings.Join(first, "\n")})
+			}
 		}
-		var lines []string
+		var problems []string
 		for _, p := range r.Problems {
-			lines = append(lines, Show(p.Path)+": "+Show(p.Message))
+			problems = append(problems, Show(p.Path)+": "+Show(p.Message))
 		}
-		if more := r.ProblemCount - len(r.Problems); more > 0 {
-			lines = append(lines, fmt.Sprintf("and %d more", more))
-		}
-		d = append(d, Detail{"Left out", strings.Join(lines, "\n")})
+		list("Left out", r.ProblemCount-r.OnlineOnly.Count, problems)
+		list("Left out, because they are only online", r.OnlineOnly.Count, showEach(r.OnlineOnly.First))
+		list("Changed while they were read", r.Changed.Count, showEach(r.Changed.First))
 	}
 	good := "never"
 	if !j.LastSuccess.IsZero() {
@@ -228,12 +232,13 @@ func Show(s string) string {
 	return s
 }
 
-func showAll(list []string) string {
-	var lines []string
+func showAll(list []string) string { return strings.Join(showEach(list), "\n") }
+
+func showEach(list []string) (lines []string) {
 	for _, s := range list {
 		lines = append(lines, Show(s))
 	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // Sentence makes an error's text fit for a window.

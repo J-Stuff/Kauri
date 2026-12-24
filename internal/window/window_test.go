@@ -121,6 +121,27 @@ func TestDetails(t *testing.T) {
 	}
 }
 
+func TestDetailsNameEveryKindOfFile(t *testing.T) {
+	s := agent.Status{Jobs: []agent.Job{{Name: "docs", Last: &agent.Run{Results: []agent.Result{{
+		ProblemCount: 5, Problems: []repo.Problem{{Path: "a", Message: "locked"}},
+		OnlineOnly: repo.Paths{Count: 3, First: []string{"b", "c\x1b"}},
+		Changed:    repo.Paths{Count: 1, First: []string{"d"}},
+	}}}}}}
+	got := map[string]string{}
+	for _, d := range Details(s, "docs", now) {
+		got[d.Label] = d.Text
+	}
+	for label, want := range map[string]string{
+		"Left out":                               "a: locked\nand 1 more",
+		"Left out, because they are only online": "b\n\"c\\x1b\"\nand 1 more",
+		"Changed while they were read":           "d",
+	} {
+		if got[label] != want {
+			t.Errorf("%s: %q, want %q", label, got[label], want)
+		}
+	}
+}
+
 func TestExplain(t *testing.T) {
 	denied := &fs.PathError{Op: "dial", Err: fs.ErrPermission}
 	for name, test := range map[string]struct {
