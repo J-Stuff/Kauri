@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -228,7 +229,9 @@ func s3Error(opt *s3.Options, err error) error {
 			return fmt.Errorf("%w: %s", ErrNotARepository, s3Location(opt))
 		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	// The HTTP client has its own limits, such as 10 seconds for a TLS handshake.
+	var timeout net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
 		return fmt.Errorf("%w: %s: %w", ErrTargetNotResponding, s3Location(opt), err)
 	}
 	return fmt.Errorf("reaching %s: %w", s3Location(opt), err)

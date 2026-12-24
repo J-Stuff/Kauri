@@ -6,6 +6,8 @@ package repo
 import (
 	"context"
 	"time"
+
+	"github.com/kopia/kopia/repo/blob/s3"
 )
 
 // CheckpointInterval lets a test get checkpoints from a short backup.
@@ -14,6 +16,9 @@ var CheckpointInterval = &checkpointInterval
 // SetS3Limits shortens the waits for a server that doesn't answer. Call it
 // before any test runs.
 func SetS3Limits(d time.Duration) { s3CheckTimeout, s3StallLimit = d, d }
+
+// S3Error is how this package reports an error of the S3 client.
+func S3Error(err error) error { return s3Error(&s3.Options{}, err) }
 
 // Guarded returns a context that Kopia can open the repository id with, which
 // only this package can do otherwise.
