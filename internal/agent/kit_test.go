@@ -100,7 +100,7 @@ func TestRecoveryKitForS3(t *testing.T) {
 	for _, want := range []string{
 		key, "abc123",
 		// Without the final slash, kopia finds nothing.
-		"--endpoint=s3.example.com:9000 --bucket=b --prefix=backups/laptop/ --region=eu-1 --root-ca-pem-path=",
+		"--endpoint=s3.example.com:9000 --bucket=b --prefix=backups/laptop/ --region=eu-1 --root-ca-pem-path=ca.pem --access-key=ACCESS-KEY --secret-access-key=SECRET-KEY\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the kit doesn't have %q in it:\n%s", want, text)
@@ -139,6 +139,10 @@ func TestKitSaysWhatElseIsNeeded(t *testing.T) {
 		}
 		if plain := strings.Contains(test.text, "KIT-FILE\n"); plain == test.any {
 			t.Errorf("%s: a command without extras: %v", name, plain)
+		}
+		// The service's files belong to the administrator.
+		if folder := !strings.HasPrefix(name, "S3"); strings.Contains(test.text, "put sudo in front") != folder {
+			t.Errorf("%s: wrong advice about administrator rights:\n%s", name, test.text)
 		}
 		// Only Windows can log in to a share.
 		if strings.Contains(test.text, "On Linux") != test.smb {
