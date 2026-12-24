@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -613,5 +614,39 @@ func TestS3Check(t *testing.T) {
 				t.Errorf("%s, full %v: got %+v, want it found: %v", damage, full, res.Damaged, want)
 			}
 		}
+	}
+}
+
+// Without the right to read a file, or if a storage server refuses, nobody knows
+// whether the data is good. Calling it damage would have people give up a good
+// repository.
+func TestCheckTellsUnreadableFromDamaged(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("this user can read every file")
+	}
+	cfg, id := createRepo(t)
+	src := t.TempDir()
+	write(t, filepath.Join(src, "f.txt"), []byte("hello"))
+	closed(t, cfg, id, func(r *repo.Repo) { backup(t, r, src) })
+	pack := packs(t, cfg, "p")[0]
+	if err := os.Chmod(pack, 0); err != nil {
+		t.Fatal(err)
+	}
+	r := openToCheck(t, cfg, id)
+	res := check(t, r, true)
+	if len(res.Damaged) != 1 || res.Damaged[0].ProblemCount != 1 || res.Damaged[0].UnreadCount != 1 {
+		t.Fatalf("found %+v, want one file that can't be read", res.Damaged)
+	}
+	if m := res.Damaged[0].Problems[0].Message; !strings.Contains(m, "permission denied") || strings.Contains(m, "damaged") || strings.Contains(m, "missing") {
+		t.Errorf("it says %q", m)
+	}
+
+	if err := os.Chmod(pack, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rewrite(t, pack, flip)
+	if res := check(t, r, true); len(res.Damaged) != 1 || res.Damaged[0].UnreadCount != 0 {
+		t.Errorf("found %+v, want one damaged file", res.Damaged)
 	}
 }

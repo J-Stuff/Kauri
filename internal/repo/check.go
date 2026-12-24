@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,14 @@ type DamagedBackup struct {
 	// on every system, and "." is Source itself.
 	ProblemCount int
 	Problems     []Problem
+
+	// UnreadCount is how many of the ProblemCount weren't found to be damaged,
+	// but the target gave an error when they were read. That may pass.
+	UnreadCount int
+
+	// Missing means that the repository no longer lists a backup that should be
+	// there. Check can't know that, so only the agent sets it.
+	Missing bool
 }
 
 // Check finds out whether the backups can still be restored. It changes nothing.
@@ -79,20 +88,36 @@ type checker struct {
 	slots chan struct{} // held by each extra goroutine
 
 	mu    sync.Mutex
-	bad   map[content.ID]string // data that was read and is no good, and why
-	sizes map[blob.ID]int64     // of the files on the target; -1 if missing
-	seen  map[object.ID]damage  // backups share most of their folders
+	bad   map[content.ID]fault // data that was read and is no good
+	sizes map[blob.ID]int64    // of the files on the target; -1 if missing
+	seen  map[object.ID]damage // backups share most of their folders
+}
+
+// fault is what is wrong with some data. If text is empty, nothing is.
+type fault struct {
+	text   string
+	unread bool // the target gave an error, so the data itself may be good
 }
 
 // damage says what can't be restored in a file or folder.
 type damage struct {
-	count int
-	list  []Problem // the first few
+	count, unread int       // see DamagedBackup
+	list          []Problem // the first few
+}
+
+// lost returns the damage of losing n files and folders to one fault.
+func (f fault) lost(n int, text string) damage {
+	d := damage{count: n, list: []Problem{{Message: text}}}
+	if f.unread {
+		d.unread = n
+	}
+	return d
 }
 
 // add adds what is damaged in the entry called name.
 func (d *damage) add(name string, in damage) {
 	d.count += in.count
+	d.unread += in.unread
 	for _, p := range in.list {
 		if len(d.list) < maxDamage {
 			d.list = append(d.list, Problem{Path: path.Join(name, p.Path), Message: p.Message})
@@ -163,7 +188,7 @@ func (c *checker) stopped(ctx context.Context) error {
 
 // readData reads and decrypts all data in the repository, or only some of it,
 // and notes what is bad. Each piece is read once, however many files have it.
-func (c *checker) readData(ctx context.Context, only map[content.ID]string) error {
+func (c *checker) readData(ctx context.Context, only map[content.ID]fault) error {
 	// In the order in which it's stored, which a hard disk reads much faster.
 	type piece struct {
 		id     content.ID
@@ -183,7 +208,7 @@ func (c *checker) readData(ctx context.Context, only map[content.ID]string) erro
 	if err := c.listFiles(ctx); err != nil {
 		return err
 	}
-	c.bad = map[content.ID]string{}
+	c.bad = map[content.ID]fault{}
 	queue := make(chan []piece)
 	var wg sync.WaitGroup
 	for range checkParallel {
@@ -198,12 +223,12 @@ func (c *checker) readData(ctx context.Context, only map[content.ID]string) erro
 					// 11 seconds to read a piece of an empty file, and a disk may
 					// leave many of those after a power cut.
 					problem := c.stored(ctx, p.id)
-					if problem == "" {
+					if problem.text == "" {
 						if _, err := r.GetContent(ctx, p.id); err != nil {
 							problem = explainDamage(err)
 						}
 					}
-					if problem != "" {
+					if problem.text != "" {
 						c.mu.Lock()
 						c.bad[p.id] = problem
 						c.mu.Unlock()
@@ -254,7 +279,7 @@ func (c *checker) walk(ctx context.Context, mans []*snapshot.Manifest) (CheckRes
 		res.Backups = append(res.Backups, b)
 		if found.count > 0 {
 			res.Damaged = append(res.Damaged, DamagedBackup{
-				ID: b.ID, Source: b.Source, Start: b.Start, ProblemCount: found.count, Problems: found.list,
+				ID: b.ID, Source: b.Source, Start: b.Start, ProblemCount: found.count, UnreadCount: found.unread, Problems: found.list,
 			})
 		}
 	}
@@ -296,7 +321,7 @@ func storedAs(e fs.Entry) (id object.ID, slow bool) {
 
 func (c *checker) folder(ctx context.Context, dir fs.Directory) damage {
 	id, _ := storedAs(dir)
-	if problem := c.object(ctx, id); problem != "" {
+	if problem := c.object(ctx, id); problem.text != "" {
 		return lostFolder(ctx, dir, problem)
 	}
 	var entries []fs.Entry
@@ -337,30 +362,34 @@ func (c *checker) folder(ctx context.Context, dir fs.Directory) damage {
 
 // lostFolder describes a folder that can't be read. How many files were in it
 // is also noted in the folder above.
-func lostFolder(ctx context.Context, dir fs.Directory, problem string) damage {
+func lostFolder(ctx context.Context, dir fs.Directory, problem fault) damage {
 	lost := 0
 	if d, ok := dir.(fs.DirectoryWithSummary); ok {
 		if s, err := d.Summary(ctx); err == nil && s != nil {
 			lost = int(s.TotalFileCount)
 		}
 	}
-	return damage{1 + lost, []Problem{{Message: fmt.Sprintf(
-		"the list of what is in this folder is lost, and with it %d files: %s", lost, problem)}}}
+	what := "is lost"
+	if problem.unread {
+		what = "can't be read"
+	}
+	return problem.lost(1+lost, fmt.Sprintf(
+		"the list of what is in this folder %s, and with it %d files: %s", what, lost, problem.text))
 }
 
 func (c *checker) file(ctx context.Context, id object.ID) damage {
 	problem := c.object(ctx, id)
-	if problem == "" {
+	if problem.text == "" {
 		return damage{}
 	}
-	return damage{1, []Problem{{Message: problem}}}
+	return problem.lost(1, problem.text)
 }
 
-// object returns what is wrong with the data of a file or folder, or "".
-func (c *checker) object(ctx context.Context, id object.ID) string {
+// object returns what is wrong with the data of a file or folder.
+func (c *checker) object(ctx context.Context, id object.ID) fault {
 	// The list of its parts has to be read, so look first whether it's there.
 	if list, ok := id.IndexObjectID(); ok {
-		if problem := c.object(ctx, list); problem != "" {
+		if problem := c.object(ctx, list); problem.text != "" {
 			return problem
 		}
 	}
@@ -369,24 +398,24 @@ func (c *checker) object(ctx context.Context, id object.ID) string {
 		return explainDamage(err)
 	}
 	for _, p := range parts {
-		if problem := c.part(ctx, p); problem != "" {
+		if problem := c.part(ctx, p); problem.text != "" {
 			return problem
 		}
 	}
-	return ""
+	return fault{}
 }
 
-// part returns what is wrong with a piece of a file's data, or "".
-func (c *checker) part(ctx context.Context, id content.ID) string {
-	if problem := c.stored(ctx, id); problem != "" {
+// part returns what is wrong with a piece of a file's data.
+func (c *checker) part(ctx context.Context, id content.ID) fault {
+	if problem := c.stored(ctx, id); problem.text != "" {
 		return problem
 	}
 	return c.bad[id]
 }
 
 // stored returns what is wrong, by name and size, with the file on the target
-// that has this piece, or "".
-func (c *checker) stored(ctx context.Context, id content.ID) string {
+// that has this piece.
+func (c *checker) stored(ctx context.Context, id content.ID) fault {
 	info, err := c.rep.ContentInfo(ctx, id)
 	if err != nil {
 		return explainDamage(err)
@@ -400,7 +429,7 @@ func (c *checker) stored(ctx context.Context, id content.ID) string {
 	case size < int64(info.PackOffset)+int64(info.PackedLength):
 		return explainDamage(blob.ErrInvalidRange)
 	}
-	return ""
+	return fault{}
 }
 
 // size returns the size of a file on the target, or -1 if it's missing. One that
@@ -425,14 +454,16 @@ func (c *checker) size(ctx context.Context, id blob.ID) (int64, error) {
 	return m.Length, nil
 }
 
-func explainDamage(err error) string {
+func explainDamage(err error) fault {
 	switch {
 	case errors.Is(err, blob.ErrBlobNotFound):
-		return "some of its data is missing from the backup target"
+		return fault{text: "some of its data is missing from the backup target"}
 	case errors.Is(err, blob.ErrInvalidRange):
-		return "some of its data was cut short on the backup target"
+		return fault{text: "some of its data was cut short on the backup target"}
 	case errors.Is(err, content.ErrContentNotFound), errors.Is(err, object.ErrObjectNotFound):
-		return "the repository no longer lists some of its data, so it is probably missing"
+		return fault{text: "the repository no longer lists some of its data, so it is probably missing"}
+	case strings.Contains(err.Error(), "invalid checksum at"): // Kopia has no error value for it
+		return fault{text: fmt.Sprintf("some of its data is damaged: %v", err)}
 	}
-	return fmt.Sprintf("some of its data is damaged or can't be read: %v", err)
+	return fault{fmt.Sprintf("some of its data couldn't be read: %v", err), true}
 }
