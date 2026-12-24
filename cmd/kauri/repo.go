@@ -55,7 +55,7 @@ func (t *targetFlags) request(name string) (api.NewRepository, error) {
 			return r, err
 		}
 		r.Credentials.SMBUser = t.smbUser
-		r.Credentials.SMBPassword, err = askSecret("Password of " + t.smbUser + ": ")
+		r.Credentials.SMBPassword, err = askPassword("Password of " + t.smbUser + ": ")
 		return r, err
 	case t.s3.Endpoint == "" || t.s3.Bucket == "":
 		return r, fmt.Errorf("%w: say where the repository is, with --path or with --s3-endpoint and --s3-bucket", errUsage)
@@ -83,17 +83,17 @@ func repoCreate(args []string) error {
 	if err != nil {
 		return err
 	}
+	req, err := target.request(names[0])
+	if err != nil {
+		return err
+	}
 	// Made before the repository, so that a kit that can't be saved is found
 	// out while there is nothing to lose.
 	file, err := newKitFile(*kitFile)
 	if err != nil {
 		return err
 	}
-	var kit agent.Kit
-	req, err := target.request(names[0])
-	if err == nil {
-		kit, err = call(o, api.CreateRepository, req)
-	}
+	kit, err := call(o, api.CreateRepository, req)
 	if err != nil {
 		return errors.Join(err, file.Close(), os.Remove(file.Name()))
 	}
@@ -144,7 +144,7 @@ func confirm(o *options, name string, group int) error {
 			fmt.Printf("Repository %s is ready to use.\n", name)
 			return nil
 		}
-		fmt.Println(err)
+		fmt.Println(plain(err.Error()))
 	}
 }
 
@@ -193,8 +193,17 @@ func repoForget(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = call(o, api.ForgetRepository, api.Name{Name: names[0]})
-	return err
+	name := names[0]
+	fmt.Printf("This deletes this computer's copy of the recovery key of %s. The backups stay, but from then on only\n"+
+		"its recovery kit can open them. To save another kit first: kauri repo kit %s --kit FILE\n", show(name), show(name))
+	if typed, err := ask("Type the name of the repository to go on: "); err != nil || typed != name {
+		return errors.Join(err, errors.New("nothing was changed"))
+	}
+	if _, err := call(o, api.ForgetRepository, api.Name{Name: name}); err != nil {
+		return err
+	}
+	fmt.Printf("Repository %s and its key are gone from this computer.\n", show(name))
+	return nil
 }
 
 // newKitFile creates the file for a recovery kit. It never replaces a file,
@@ -230,22 +239,33 @@ var stdin = bufio.NewReader(os.Stdin)
 
 func ask(question string) (string, error) {
 	fmt.Print(question)
+	line, err := readLine()
+	return strings.TrimSpace(line), err
+}
+
+func readLine() (string, error) {
 	line, err := stdin.ReadString('\n')
 	if line == "" && err != nil {
 		fmt.Println()
 		return "", errors.New("nothing was typed")
 	}
-	return strings.TrimSpace(line), nil
+	return strings.TrimRight(line, "\r\n"), nil
 }
 
 // askSecret is ask without showing what is typed.
 func askSecret(question string) (string, error) {
+	secret, err := askPassword(question)
+	return strings.TrimSpace(secret), err
+}
+
+// askPassword is askSecret for a password, which may start or end with a space.
+func askPassword(question string) (string, error) {
+	fmt.Print(question)
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		return ask(question)
+		return readLine()
 	}
-	fmt.Print(question)
 	line, err := term.ReadPassword(fd)
 	fmt.Println()
-	return strings.TrimSpace(string(line)), err
+	return string(line), err
 }

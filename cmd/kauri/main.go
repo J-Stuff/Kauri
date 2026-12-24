@@ -36,7 +36,8 @@ prompt opened with "Run as administrator".
   kauri repo confirm NAME                       show that its recovery kit is saved
   kauri repo connect NAME <target>              use a repository that already exists
   kauri repo kit NAME --kit FILE                write its recovery kit again
-  kauri repo forget NAME                        stop using it; its backups stay
+  kauri repo forget NAME                        stop using it and delete its key here;
+                                                its backups stay
 
     <target> is one of:
       --path FOLDER [--smb-user USER]
@@ -52,6 +53,8 @@ prompt opened with "Run as administrator".
 
     Without a --keep option every backup is kept. With any, a good backup is
     followed by deleting those of the same folder that no option covers.
+    --keep-daily 7 keeps the last backup of each of the last 7 days that have
+    one. The other periods work the same way.
     Setting a job again replaces all of its options.
 
     Kauri reads files from a snapshot of the disk where the system can make one,
@@ -99,11 +102,11 @@ func main() {
 		os.Exit(2)
 	}
 	if errors.Is(err, errUsage) {
-		fmt.Fprintf(os.Stderr, "kauri: %v\nTo see how it works: kauri help\n", err)
+		fmt.Fprintf(os.Stderr, "kauri: %s\nTo see how it works: kauri help\n", plain(err.Error()))
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "kauri:", err)
+		fmt.Fprintln(os.Stderr, "kauri:", plain(err.Error()))
 		os.Exit(1)
 	}
 }

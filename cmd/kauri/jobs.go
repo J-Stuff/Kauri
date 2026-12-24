@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
@@ -93,6 +94,9 @@ func backup(args []string) error {
 				fmt.Println(" ", note)
 			}
 		}
+		if missing := missingFiles(r); missing != "" {
+			fmt.Fprintf(os.Stderr, "kauri: most files in %s are gone. %s\n", show(r.Source), missing)
+		}
 		if r.ProblemCount > 0 {
 			fmt.Printf("  %d files or folders were left out:\n", r.ProblemCount)
 			for _, p := range r.Problems {
@@ -113,6 +117,15 @@ func backup(args []string) error {
 		return errors.New(run.Error)
 	}
 	return nil
+}
+
+// missingFiles compares a backup with an earlier one that has far more files.
+func missingFiles(r agent.Result) string {
+	if r.FilesBefore == 0 {
+		return ""
+	}
+	return fmt.Sprintf("It has %d files, but the backup of %s has %d. If nobody deleted them, is a disk not mounted?",
+		r.Files, date(r.Before), r.FilesBefore)
 }
 
 // snapshotNotes says how consistent a backup's files are with each other.
@@ -240,12 +253,16 @@ func outcome(r agent.Run) string {
 	if r.Error != "" {
 		return "failed"
 	}
-	left, snapshot := 0, false
+	left, snapshot, gone := 0, false, false
 	for _, res := range r.Results {
+		gone = gone || res.FilesBefore > 0
 		left += res.ProblemCount
 		snapshot = snapshot || res.Warning != ""
 	}
 	var notes []string
+	if gone {
+		notes = append(notes, "most files are gone since an earlier backup")
+	}
 	if left > 0 {
 		notes = append(notes, fmt.Sprintf("%d files or folders were left out", left))
 	}
@@ -264,6 +281,21 @@ func outcome(r agent.Run) string {
 func newTable() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0) }
 
 func date(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
+
+// plain makes text of several lines safe to print. See show.
+func plain(s string) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		if r == '\n' || unicode.IsPrint(r) && !(r == utf8.RuneError && n == 1) {
+			b.WriteString(s[:n])
+		} else {
+			b.WriteString(strings.Trim(strconv.Quote(s[:n]), `"`))
+		}
+		s = s[n:]
+	}
+	return b.String()
+}
 
 // show makes a file name safe to print. A name can contain codes that make a
 // terminal hide or change what it shows.
