@@ -58,6 +58,15 @@ type RestoreRequest struct {
 	Overwrite  bool   `json:"overwrite,omitempty"`
 }
 
+// CheckRequest checks the backups in a repository. See repo.Repo.Check for Full.
+type CheckRequest struct {
+	Repository string `json:"repository"`
+	Full       bool   `json:"full,omitempty"`
+
+	// AcceptMissing first calls Agent.AcceptMissing.
+	AcceptMissing bool `json:"acceptMissing,omitempty"`
+}
+
 // What the service can be asked to do.
 var (
 	GetStatus         = endpoint[None, agent.Status]{"status"}
@@ -68,6 +77,7 @@ var (
 	RecoveryKit       = endpoint[Name, agent.Kit]{"repository/kit"}
 	ListBackups       = endpoint[Name, []repo.Backup]{"repository/backups"}
 	Restore           = endpoint[RestoreRequest, None]{"repository/restore"}
+	Check             = endpoint[CheckRequest, repo.CheckResult]{"repository/check"}
 	SetJob            = endpoint[agent.Job, None]{"job/set"}
 	RemoveJob         = endpoint[Name, None]{"job/remove"}
 	RunJob            = endpoint[Name, agent.Run]{"job/run"}
@@ -90,6 +100,14 @@ func newMux(a *agent.Agent) *http.ServeMux {
 	handle(mux, ListBackups, func(ctx context.Context, r Name) ([]repo.Backup, error) { return a.Backups(ctx, r.Name) })
 	handle(mux, Restore, func(ctx context.Context, r RestoreRequest) (None, error) {
 		return None{}, a.Restore(ctx, r.Repository, r.BackupID, r.Folder, r.Overwrite)
+	})
+	handle(mux, Check, func(ctx context.Context, r CheckRequest) (repo.CheckResult, error) {
+		if r.AcceptMissing {
+			if err := a.AcceptMissing(r.Repository); err != nil {
+				return repo.CheckResult{}, err
+			}
+		}
+		return a.Check(ctx, r.Repository, r.Full)
 	})
 	handle(mux, SetJob, func(_ context.Context, j agent.Job) (None, error) { return None{}, a.SetJob(j) })
 	handle(mux, RemoveJob, func(_ context.Context, r Name) (None, error) { return None{}, a.RemoveJob(r.Name) })

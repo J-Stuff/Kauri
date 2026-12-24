@@ -100,6 +100,7 @@ func TestMembersCanDoNothingElse(t *testing.T) {
 		"kit":     func() error { _, err := RecoveryKit.Call(ctx, c, Name{"disk"}); return err },
 		"backups": func() error { _, err := ListBackups.Call(ctx, c, Name{"disk"}); return err },
 		"restore": func() error { _, err := Restore.Call(ctx, c, RestoreRequest{Repository: "disk"}); return err },
+		"check":   func() error { _, err := Check.Call(ctx, c, CheckRequest{Repository: "disk"}); return err },
 		"set":     func() error { _, err := SetJob.Call(ctx, c, agent.Job{}); return err },
 		"remove":  func() error { _, err := RemoveJob.Call(ctx, c, Name{"docs"}); return err },
 		"run":     func() error { _, err := RunJob.Call(ctx, c, Name{"docs"}); return err },

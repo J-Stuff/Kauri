@@ -233,16 +233,15 @@ func status(args []string) error {
 	if err != nil {
 		return err
 	}
-	w := newTable()
+	w, warnings := newTable(), ""
 	fmt.Fprintln(w, "REPOSITORY\tLOCATION\tSTATE")
 	for _, r := range s.Repositories {
-		location, state := r.Target.Path, "ready"
+		location := r.Target.Path
 		if t := r.Target.S3; t != nil {
 			location = strings.TrimSuffix("S3 "+t.Endpoint+" "+t.Bucket+"/"+t.Prefix, "/")
 		}
-		if r.ConfirmGroup != 0 {
-			state = "not usable yet: run kauri repo confirm " + r.Name
-		}
+		state, warning := repositoryState(r)
+		warnings += warning
 		fmt.Fprintf(w, "%s\t%s\t%s\n", r.Name, show(location), state)
 	}
 	if err := w.Flush(); err != nil {
@@ -268,6 +267,9 @@ func status(args []string) error {
 	}
 	for _, j := range s.Jobs {
 		showExclude(j)
+	}
+	if warnings != "" {
+		fmt.Print("\n", warnings)
 	}
 	return nil
 }

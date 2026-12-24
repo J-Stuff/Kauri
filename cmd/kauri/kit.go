@@ -27,6 +27,28 @@ func restoreWithKit(kitFile string, flags *targetFlags, args []string, overwrite
 	if len(args) == 3 || len(args) == 0 && overwrite {
 		return errUsage
 	}
+	return useKit(kitFile, flags, func(ctx context.Context, r *repo.Repo) error {
+		if len(args) == 0 {
+			list, err := r.Backups(ctx)
+			if err != nil {
+				return err
+			}
+			return printBackups(list)
+		}
+		folder, err := filepath.Abs(args[1])
+		if err != nil {
+			return err
+		}
+		if err := r.Restore(ctx, args[0], folder, repo.RestoreOptions{Overwrite: overwrite}); err != nil {
+			return err
+		}
+		fmt.Printf("Restored to %s.\n", folder)
+		return nil
+	})
+}
+
+// useKit opens a kit's repository without the service. Ctrl+C cancels do.
+func useKit(kitFile string, flags *targetFlags, do func(context.Context, *repo.Repo) error) error {
 	// Restoring through the service needs them too. Without them, files also
 	// couldn't be given back to their owners.
 	if kitNeedsAdmin == "yes" && !isAdmin() {
@@ -48,24 +70,7 @@ func restoreWithKit(kitFile string, flags *targetFlags, args []string, overwrite
 		return err
 	}
 	err = cancellable(func(ctx context.Context) error {
-		return kit.Use(ctx, req.Target, req.Credentials, func(r *repo.Repo) error {
-			if len(args) == 0 {
-				list, err := r.Backups(ctx)
-				if err != nil {
-					return err
-				}
-				return printBackups(list)
-			}
-			folder, err := filepath.Abs(args[1])
-			if err != nil {
-				return err
-			}
-			if err := r.Restore(ctx, args[0], folder, repo.RestoreOptions{Overwrite: overwrite}); err != nil {
-				return err
-			}
-			fmt.Printf("Restored to %s.\n", folder)
-			return nil
-		})
+		return kit.Use(ctx, req.Target, req.Credentials, func(r *repo.Repo) error { return do(ctx, r) })
 	})
 	return kitAdvice(err, req.Target, req.Credentials.SMBUser)
 }

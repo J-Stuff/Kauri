@@ -56,10 +56,14 @@ type Retention struct {
 // been mounted. Backups pinned with the kopia tool or dated in the future are
 // also kept. A Retention that is all zero or has a negative number is an error.
 //
+// If anything is to be deleted, Prune first calls before with those backups,
+// unless it's nil. If that fails, nothing is deleted. They may be gone from then
+// on, even if Prune returns an error or never returns.
+//
 // Prune also removes the checkpoints an
 // interrupted backup leaves, except recent ones that the next backup can
-// resume from. They aren't included in the result.
-func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, error) {
+// resume from. They aren't included in the result, and before isn't told.
+func (r *Repo) Prune(ctx context.Context, source string, keep Retention, before func([]Backup) error) (int, error) {
 	if keep == (Retention{}) {
 		return 0, errors.New("pruning needs a rule for what to keep")
 	}
@@ -72,7 +76,7 @@ func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, e
 	}
 	si := snapshot.SourceInfo{Host: r.host, UserName: userName, Path: source}
 
-	deleted := 0
+	var deleted []Backup
 	prune := func(ctx context.Context, w kopia.RepositoryWriter) error {
 		all, err := snapshot.ListSnapshots(ctx, w, si)
 		if err != nil {
@@ -90,6 +94,7 @@ func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, e
 			fuller = lastFuller(mans, toBackup(newest).Files, now)
 		}
 		covered := keep.covers(mans)
+		var unwanted []manifest.ID
 		for _, m := range mans {
 			completed := m.IncompleteReason == ""
 			wanted := m == newest || m == best || m == fuller || covered[m]
@@ -102,11 +107,19 @@ func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, e
 			if wanted || len(m.Pins) > 0 {
 				continue
 			}
-			if err := w.DeleteManifest(ctx, m.ID); err != nil {
+			unwanted = append(unwanted, m.ID)
+			if completed {
+				deleted = append(deleted, toBackup(m))
+			}
+		}
+		if before != nil && len(deleted) > 0 {
+			if err := before(deleted); err != nil {
 				return err
 			}
-			if completed {
-				deleted++
+		}
+		for _, id := range unwanted {
+			if err := w.DeleteManifest(ctx, id); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -117,7 +130,7 @@ func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, e
 	if err != nil {
 		return 0, fmt.Errorf("pruning backups of %s: %w", source, err)
 	}
-	return deleted, nil
+	return len(deleted), nil
 }
 
 // alwaysKeep returns the newest completed backup, and the newest of those with

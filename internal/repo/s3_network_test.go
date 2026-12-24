@@ -128,7 +128,7 @@ func TestS3SilentServerIsGivenUpOn(t *testing.T) {
 			return r.Restore(ctx, b.ID, filepath.Join(t.TempDir(), "d"), repo.RestoreOptions{})
 		},
 		"Prune": func(r *repo.Repo) error {
-			_, err := r.Prune(ctx, src, repo.Retention{Latest: 1})
+			_, err := r.Prune(ctx, src, repo.Retention{Latest: 1}, nil)
 			return err
 		},
 		"Maintain": func(r *repo.Repo) error { return r.Maintain(ctx) },

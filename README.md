@@ -16,7 +16,8 @@ it safely, and lists what hasn't been tested.
 What works today is a background service and a command line that controls it.
 They back up folders to a local folder, a file share or S3-compatible storage, on
 a schedule if you like, leave out files you name, delete old backups by the rules
-you set, and restore. S3 has only been tested with two servers, VersityGW and MinIO.
+you set, check that backups are still intact, and restore. S3 has only been tested
+with two servers, VersityGW and MinIO.
 
 [What a backup holds](docs/what-is-backed-up.md) lists what isn't kept, such as
 NTFS permissions, and which old backups are deleted.
@@ -114,6 +115,32 @@ sudo ./kauri restore --kit recovery-kit.txt BACKUP-ID ~/restored
 
 Add `--path FOLDER` if the backup disk has another drive letter or mount point.
 This never changes anything on the backup disk.
+
+Disks fail, and files on them go missing. To find out whether the backups can
+still be restored:
+
+```sh
+sudo ./kauri check disk
+sudo ./kauri check disk --full
+```
+
+The first command reads the folders in every backup, and looks up whether the
+repository still has all the data of each file. It's quick, and Kauri also does it
+by itself every week, for each repository with a job that has run. It can't see
+whether data has changed on the disk. `--full` can, because it reads everything.
+That can take hours, and S3 storage may charge for the download. Neither changes
+anything. Both list the files that can't be restored, and `kauri status` keeps
+warning about them. With only a recovery kit, use `--kit recovery-kit.txt` instead
+of the name.
+
+A check also lists backups that this computer made and that are gone from the
+repository, though Kauri didn't delete them. If someone did that on purpose,
+`sudo ./kauri check disk --accept-missing` stops the warning. A recovery kit
+doesn't know what there was. So look at the dates of the newest backups, which
+each check prints.
+
+Another backup doesn't repair a damaged repository. Make a new one in another place
+for new backups, and keep the old one for what it still has.
 
 To let people who aren't administrators see how the jobs are doing and start
 them, make a group on the computer itself, `kauri` on Linux or `Kauri Operators`

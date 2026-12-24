@@ -71,6 +71,8 @@ type Repository struct {
 	// the repository can be used, or 0 once they have.
 	ConfirmGroup int       `json:"confirmGroup,omitempty"`
 	Created      time.Time `json:"created"`
+
+	Checks Checks `json:"checks,omitzero"`
 }
 
 // Job backs up some folders to a repository.
@@ -155,8 +157,8 @@ type Agent struct {
 	now func() time.Time
 
 	// One backup at a time. Restores have their own turn, so that nobody waits
-	// hours for a backup to finish before getting a file back.
-	backing, restoring turn
+	// hours for a backup to finish before getting a file back. So do checks.
+	backing, restoring, checking turn
 
 	logins       logins
 	volumes      volumes
@@ -170,6 +172,8 @@ type Agent struct {
 	running string
 	since   time.Time // when running started
 	asked   []string  // jobs from AskToRun that haven't finished
+
+	tried map[string]time.Time // when checkDue last checked each repository ID; only it uses this
 
 	wake chan struct{} // tells Run that asked has something new
 }
@@ -187,12 +191,14 @@ func New(dir string) (*Agent, error) {
 		now:       func() time.Time { return time.Now().Round(0) },
 		backing:   make(turn, 1),
 		restoring: make(turn, 1),
+		checking:  make(turn, 1),
 		wake:      make(chan struct{}, 1),
 		logins:    newLogins(),
 		volumes:   volumes{volume.Identify, volume.Place.Find, volume.OnSystemVolume},
 
 		checkOverlap: checkOverlap,
 		state:        s,
+		tried:        map[string]time.Time{},
 	}
 	snapshots := filepath.Join(dir, "snapshots")
 	a.cleanSnapshots = func(ctx context.Context) error { return volume.CleanSnapshots(ctx, snapshots) }
@@ -377,13 +383,14 @@ func (a *Agent) ForgetRepository(ctx context.Context, name string) error {
 			}
 		}
 		s.Repositories = slices.DeleteFunc(s.Repositories, func(r Repository) bool { return r.Name == name })
+		delete(s.Made, id)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 	err = deleteSecrets(a.dir, name)
-	for _, use := range []string{"backup", "restore"} {
+	for _, use := range []string{"backup", "restore", "check"} {
 		for _, kind := range []string{".config", ".config.mlock", ".cache"} {
 			err = errors.Join(err, os.RemoveAll(filepath.Join(a.dir, "cache", use, id+kind)))
 		}
@@ -604,7 +611,10 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		// An empty folder may be a disk that isn't mounted. Its old backups could
 		// be the only copy left.
 		if err == nil && res.Files > 0 && job.Keep != (repo.Retention{}) {
-			if _, err := opened.Prune(ctx, source, job.Keep); err != nil {
+			// Saved before they are deleted. After a crash between the two they
+			// are still there, and the next run finds them.
+			forget := func(old []repo.Backup) error { return a.forget(r.ID, madeBackups(old)) }
+			if _, err := opened.Prune(ctx, source, job.Keep, forget); err != nil {
 				warnings = append(warnings, err)
 			}
 		}
@@ -613,6 +623,9 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		}
 	}
 	if ctx.Err() == nil {
+		if err := a.rememberBackups(ctx, opened, r); err != nil {
+			warnings = append(warnings, err)
+		}
 		if err := opened.Maintain(ctx); err != nil {
 			warnings = append(warnings, err)
 		}
@@ -625,7 +638,11 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 
 // Backups lists the completed backups in a repository, oldest first.
 func (a *Agent) Backups(ctx context.Context, repository string) (list []repo.Backup, err error) {
-	err = a.read(ctx, repository, func(r *repo.Repo) error {
+	if err := a.restoring.take(ctx); err != nil {
+		return nil, err
+	}
+	defer a.restoring.release()
+	err = a.read(ctx, repository, "restore", func(r *repo.Repo) error {
 		list, err = r.Backups(ctx)
 		return err
 	})
@@ -638,16 +655,18 @@ func (a *Agent) Restore(ctx context.Context, repository, backupID, dest string, 
 	if !filepath.IsAbs(dest) {
 		return fmt.Errorf("%s is not a full path", dest)
 	}
-	return a.read(ctx, repository, func(r *repo.Repo) error {
-		return r.Restore(ctx, backupID, dest, repo.RestoreOptions{Overwrite: overwrite})
-	})
-}
-
-func (a *Agent) read(ctx context.Context, repository string, use func(*repo.Repo) error) error {
 	if err := a.restoring.take(ctx); err != nil {
 		return err
 	}
 	defer a.restoring.release()
+	return a.read(ctx, repository, "restore", func(r *repo.Repo) error {
+		return r.Restore(ctx, backupID, dest, repo.RestoreOptions{Overwrite: overwrite})
+	})
+}
+
+// read opens a repository for "restore" or "check". The caller must hold the
+// turn for it.
+func (a *Agent) read(ctx context.Context, repository, use string, do func(*repo.Repo) error) error {
 	r, sec, err := a.repository(repository)
 	if err != nil {
 		return err
@@ -660,14 +679,18 @@ func (a *Agent) read(ctx context.Context, repository string, use func(*repo.Repo
 	if r, err = a.locate(ctx, r); err != nil {
 		return err
 	}
-	opened, err := a.open(ctx, r, sec, "restore")
+	opened, err := a.open(ctx, r, sec, use)
 	if err != nil {
 		return err
 	}
-	return errors.Join(use(opened), opened.Close(ctx))
+	err = do(opened)
+	if err := opened.Close(ctx); err != nil { // nothing was written, so nothing is lost
+		slog.Warn("closing a repository failed", "repository", repository, "error", err)
+	}
+	return err
 }
 
-// Run starts jobs when they are due, until ctx is done.
+// Run starts jobs and checks when they are due, until ctx is done.
 func (a *Agent) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
@@ -675,6 +698,9 @@ func (a *Agent) Run(ctx context.Context) {
 		a.removeLeftovers(ctx)
 		a.backing.release()
 	}
+	var checks sync.WaitGroup
+	defer checks.Wait()
+	checks.Go(func() { a.checkByItself(ctx) })
 	for ctx.Err() == nil {
 		// One at a time, so that people who keep asking can't hold up the schedule.
 		more := a.runAsked(ctx)
@@ -755,14 +781,14 @@ func (a *Agent) open(ctx context.Context, r Repository, sec secrets, use string)
 	return opened, nil
 }
 
-// config gives backups and restores their own folder, because both can have the
-// repository open at the same time.
+// config gives backups, restores and checks their own folder, because all of them
+// can have the repository open at the same time.
 func (a *Agent) config(r Repository, sec secrets, use string) repo.Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	cfg := repoConfig(r.Target, sec.Credentials, filepath.Join(a.dir, "cache", use))
 	cfg.Computer = a.state.Computer
-	cfg.ReadOnly = use == "restore"
+	cfg.ReadOnly = use != "backup"
 	return cfg
 }
 

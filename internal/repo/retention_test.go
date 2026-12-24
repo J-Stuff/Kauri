@@ -6,6 +6,7 @@ package repo_test
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io/fs"
 	"math"
 	"os"
@@ -117,7 +118,7 @@ func (h *history) add(t *testing.T, start time.Time, edits ...func(*snapshot.Man
 // prune opens the repository afresh, so that it sees what add wrote.
 func (h *history) prune(t *testing.T, source string, keep repo.Retention) int {
 	t.Helper()
-	n, err := openRepo(t, h.cfg, h.id).Prune(context.Background(), source, keep)
+	n, err := openRepo(t, h.cfg, h.id).Prune(context.Background(), source, keep, nil)
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
 	}
@@ -214,7 +215,7 @@ func TestPruneKeepsWhatTheRulesCover(t *testing.T) {
 	}
 	r := openRepo(t, h.cfg, h.id)
 	for _, tc := range tests {
-		n, err := r.Prune(context.Background(), filepath.Join(h.src, tc.name), tc.keep)
+		n, err := r.Prune(context.Background(), filepath.Join(h.src, tc.name), tc.keep, nil)
 		if err != nil || n != len(starts)-len(tc.want) {
 			t.Errorf("%s: Prune = %d, %v; want %d", tc.name, n, err, len(starts)-len(tc.want))
 		}
@@ -257,7 +258,7 @@ func TestPruneRefusesRetentionThatKeepsNothing(t *testing.T) {
 	ids := []string{h.add(t, now.Add(-2*time.Hour)), h.add(t, now.Add(-time.Hour))}
 	r := openRepo(t, h.cfg, h.id)
 	for _, keep := range []repo.Retention{{}, {Latest: -1}, {Latest: 1, Daily: -1}} {
-		if n, err := r.Prune(context.Background(), h.src, keep); err == nil || n != 0 {
+		if n, err := r.Prune(context.Background(), h.src, keep, nil); err == nil || n != 0 {
 			t.Errorf("Prune(%+v) = %d, %v; want an error", keep, n, err)
 		}
 	}
@@ -406,7 +407,7 @@ func TestComputerNameIsTheOneGiven(t *testing.T) {
 	if man.Source.Host != cfg.Computer {
 		t.Errorf("the backup is from %q, want %q", man.Source.Host, cfg.Computer)
 	}
-	if n, err := r.Prune(ctx, src, repo.Retention{Latest: 1}); n != 1 || err != nil {
+	if n, err := r.Prune(ctx, src, repo.Retention{Latest: 1}, nil); n != 1 || err != nil {
 		t.Errorf("Prune = %d, %v, want 1 deleted", n, err)
 	}
 	if err := r.Maintain(ctx); err != nil {
@@ -553,7 +554,7 @@ func prunedRepo(t *testing.T) (cfg repo.Config, id, src string, kept repo.Backup
 	}
 	write(t, filepath.Join(src, "big2.bin"), random(t, 5<<20))
 	kept = backup(t, r, src)
-	if n, err := r.Prune(context.Background(), src, repo.Retention{Latest: 1}); err != nil || n != 1 {
+	if n, err := r.Prune(context.Background(), src, repo.Retention{Latest: 1}, nil); err != nil || n != 1 {
 		t.Fatalf("Prune = %d, %v; want 1", n, err)
 	}
 	return cfg, id, src, kept
@@ -706,4 +707,41 @@ func TestFirstBackupOfAMonthReadsEveryFile(t *testing.T) {
 			t.Errorf("the file has %q, and its backup %q, want %q", tc.now, got, tc.backedUp)
 		}
 	}
+}
+
+// A crash halfway must not leave anyone wondering where the backups went, so
+// whoever wants to know has to hear of it first, and can still refuse.
+func TestPruneSaysFirstWhatItWillDelete(t *testing.T) {
+	t.Parallel()
+	h := newHistory(t)
+	now := time.Now()
+	old := h.add(t, now.Add(-3*time.Hour))
+	checkpoint := h.add(t, now.Add(-150*time.Minute), func(m *snapshot.Manifest) { m.IncompleteReason = "checkpoint" })
+	kept := h.add(t, now.Add(-2*time.Hour))
+
+	refused := errors.New("refused")
+	calls := 0
+	n, err := openRepo(t, h.cfg, h.id).Prune(context.Background(), h.src, repo.Retention{Latest: 1}, func(list []repo.Backup) error {
+		calls++
+		if len(list) != 1 || list[0].ID != old || list[0].Source != h.src || list[0].Host == "" {
+			t.Errorf("about to delete %+v, want only %s", list, old)
+		}
+		return refused
+	})
+	if !errors.Is(err, refused) || n != 0 || calls != 1 {
+		t.Errorf("Prune = %d, %v after %d calls, want it to stop", n, err, calls)
+	}
+	h.assertManifests(t, old, checkpoint, kept)
+
+	never := func(list []repo.Backup) error {
+		t.Errorf("called for %+v", list)
+		return nil
+	}
+	if n := h.prune(t, h.src, repo.Retention{Latest: 1}); n != 1 {
+		t.Errorf("Prune = %d, want 1", n)
+	}
+	if _, err := openRepo(t, h.cfg, h.id).Prune(context.Background(), h.src, repo.Retention{Latest: 1}, never); err != nil {
+		t.Error(err)
+	}
+	h.assertManifests(t, kept)
 }
