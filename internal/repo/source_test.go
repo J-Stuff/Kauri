@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,5 +189,62 @@ func TestBackupNamesChangedFilesAndReadsThemAgainNextTime(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(dest, "logs", "busy.log")); err != nil || string(got) != "12" {
 		t.Errorf("restored %q, %v; want 12", got, err)
+	}
+}
+
+// Kopia uses this ending for files of its own, so it can't store such a name.
+func TestNamesThatKopiaReservesAreLeftOutAndNamed(t *testing.T) {
+	t.Parallel()
+	for _, snapshot := range []bool{false, true} {
+		live, snap := frozen(t)
+		opt, from := repo.BackupOptions{Exclude: []string{"skip*"}}, live
+		if snapshot {
+			opt.Snapshot, from = snap, snap.Path
+		}
+		want := []string{".kopia-entry", "docs/dir.kopia-entry", "docs/disk/live.kopia-entry", "docs/file.kopia-entry"}
+		write(t, filepath.Join(from, ".kopia-entry"), []byte("x"))
+		write(t, filepath.Join(from, "docs", "file.kopia-entry"), []byte("{}"))
+		write(t, filepath.Join(from, "docs", "dir.kopia-entry", "a.txt"), []byte("x"))
+		write(t, filepath.Join(live, "docs", "disk", "live.kopia-entry", "a.txt"), []byte("x"))
+		write(t, filepath.Join(from, "skip.kopia-entry"), []byte("x"))
+		write(t, filepath.Join(from, "docs", "skip.kopia-entry", "a.txt"), []byte("x"))
+		if runtime.GOOS != "windows" { // where making a link needs extra rights
+			want = append(want, "docs/link.kopia-entry")
+			if err := os.Symlink("b.txt", filepath.Join(from, "docs", "link.kopia-entry")); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		cfg, id := createRepo(t)
+		r := openRepo(t, cfg, id)
+		b, err := r.Backup(context.Background(), live, opt)
+		if err != nil {
+			t.Errorf("snapshot %t: %v", snapshot, err)
+			continue
+		}
+		var got []string
+		for _, p := range b.Problems {
+			got = append(got, p.Path)
+			if !strings.Contains(p.Message, "can't back up names that end in .kopia-entry") {
+				t.Errorf("snapshot %t: %s: %s", snapshot, p.Path, p.Message)
+			}
+		}
+		if !slices.Equal(got, want) || b.ProblemCount != len(want) {
+			t.Errorf("snapshot %t: %d problems, with %q; want %q", snapshot, b.ProblemCount, got, want)
+		}
+		if got, want := restoredFiles(t, r, b.ID), []string{"a.txt", "docs/b.txt", "docs/disk/c.txt", "docs/disk/deep/d.txt"}; !slices.Equal(got, want) {
+			t.Errorf("snapshot %t: backed up %q, want %q", snapshot, got, want)
+		}
+	}
+}
+
+func TestSourceWithANameThatKopiaReserves(t *testing.T) {
+	t.Parallel()
+	src := filepath.Join(t.TempDir(), "docs.kopia-entry")
+	write(t, filepath.Join(src, "a.txt"), []byte("a"))
+	cfg, id := createRepo(t)
+	_, err := openRepo(t, cfg, id).Backup(context.Background(), src, repo.BackupOptions{})
+	if err == nil || !strings.Contains(err.Error(), filepath.Base(src)) || !strings.Contains(err.Error(), "can't back up names that end in .kopia-entry") {
+		t.Errorf("got %v", err)
 	}
 }

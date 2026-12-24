@@ -6,6 +6,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	iofs "io/fs"
 	"os"
@@ -26,7 +27,10 @@ import (
 // firstFew is how many files a backup's result names.
 const firstFew = 10
 
-var errOnlineOnly = errors.New("it is only online: a cloud service has it, but this computer doesn't")
+var (
+	errOnlineOnly = errors.New("it is only online: a cloud service has it, but this computer doesn't")
+	errReserved   = errors.New("can't back up names that end in " + localfs.ShallowEntrySuffix + ", which the backup format uses itself")
+)
 
 // reading takes note of what happens while the files of one backup are read.
 type reading struct {
@@ -88,8 +92,11 @@ func openDir(dir string, in *reading, live bool) (fs.Directory, error) {
 			return nil, err
 		}
 	}
-	if d, ok := in.entry(e, "", live).(fs.Directory); ok {
-		return d, nil
+	switch e := in.entry(e, "", live).(type) {
+	case fs.Directory:
+		return e, nil
+	case reserved:
+		return nil, fmt.Errorf("%s: %w", dir, errReserved)
 	}
 	return nil, err
 }
@@ -97,8 +104,8 @@ func openDir(dir string, in *reading, live bool) (fs.Directory, error) {
 // entry returns e in a form that never downloads anything and that takes notes.
 // rel is its path from the source folder on.
 func (r *reading) entry(e fs.Entry, rel string, live bool) fs.Entry {
-	if _, ok := e.(snapshot.HasDirEntryOrNil); ok {
-		return e // Kopia made it, and only knows it in this form
+	if isReserved(e) {
+		return reserved{e}
 	}
 	switch e := localPlaceholder(e).(type) {
 	case fs.Directory:
@@ -108,6 +115,28 @@ func (r *reading) entry(e fs.Entry, rel string, live bool) fs.Entry {
 	default:
 		return e
 	}
+}
+
+// reserved is something whose name has the ending that Kopia uses for files of its
+// own. Kopia cuts that off, and takes the contents for its own too.
+type reserved struct{ fs.Entry }
+
+func (e reserved) Name() string   { return e.Entry.Name() + localfs.ShallowEntrySuffix }
+func (reserved) ErrorInfo() error { return errReserved }
+
+func isReserved(e fs.Entry) bool {
+	switch e.(type) {
+	case snapshot.HasDirEntryOrNil:
+		return true
+	case fs.ErrorEntry: // links, for one: then only the missing ending shows it
+		path := e.LocalFilesystemPath()
+		if _, err := os.Lstat(path); !errors.Is(err, iofs.ErrNotExist) {
+			return false
+		}
+		_, err := os.Lstat(path + localfs.ShallowEntrySuffix)
+		return err == nil
+	}
+	return false
 }
 
 type sourceDir struct {
