@@ -155,9 +155,9 @@ names of folders.
 
 On Linux there is also a window, in the package `kauri-gui`. It shows how the jobs
 are doing, starts them, restores files, also with only a recovery kit, and sets up
-backups. It needs Qt 6.4 or later, such as in Debian 12, Ubuntu 24.04 and Fedora.
-For everything else, such as leaving files out, use the command line. There is no
-installer with it for Windows yet.
+backups. It needs an Intel or AMD processor, and Qt 6.4 or later, such as in
+Debian 12, Ubuntu 24.04 and Fedora. For everything else, such as leaving files out,
+use the command line. There is no installer with it for Windows yet.
 
 The window never has administrator rights itself. For each thing that needs them,
 it starts one `kauri` command, and an administrator has to approve that. The

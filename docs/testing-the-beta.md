@@ -31,8 +31,13 @@ that, install it with `sudo rpm -U --nosignature ./kauri-VERSION.x86_64.rpm`. Th
 skips the signature check for this one package only.
 
 **The window, on Linux only:** install `kauri-gui` the same way, together with
-`kauri`. It needs Debian 12, Ubuntu 24.04, a recent Fedora or something newer. It
-can do the steps below too, except those in part 4 that need a prompt.
+`kauri`. It needs an Intel or AMD processor, and Debian 12, Ubuntu 24.04, a recent
+Fedora or something newer. It can do the steps below too, except those in part 4
+that need a prompt.
+
+`rpm` doesn't install what the window needs. So on Fedora 45 and later, first run
+`sudo dnf install polkit qt6-qtbase-gui`, and then
+`sudo rpm -U --nosignature ./kauri-VERSION.x86_64.rpm ./kauri-gui-VERSION.x86_64.rpm`.
 
 `kauri status` shows whether the service is running. On Linux, put `sudo` in front
 of every `kauri` command.
