@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/j-stuff/kauri/internal/elevate"
 )
@@ -51,4 +53,12 @@ func say(inTerminal, inWindow string) string {
 // command, and not have typed it. The window and pkexec can be started by anyone.
 func forSomeoneElse() bool {
 	return window != nil || os.Getenv("PKEXEC_UID") != ""
+}
+
+// misleads tells whether an argument could look like something else in the
+// question that an administrator approves.
+func misleads(arg string) bool {
+	return strings.ContainsFunc(arg, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control, unicode.Zl, unicode.Zp)
+	})
 }

@@ -244,3 +244,30 @@ func TestRestoreForSomeoneElse(t *testing.T) {
 		}
 	}
 }
+
+// Whoever approves a command only sees its text. What Kauri would ignore could
+// make that long enough to hide the rest, or look like something else.
+func TestRefusesOptionsThatDoNothing(t *testing.T) {
+	bin := buildForAnyone(t)
+	kit := filepath.Join(t.TempDir(), "missing.txt")
+	for _, test := range []struct {
+		want string
+		env  []string
+		args []string
+	}{
+		{"--address", nil, []string{"restore", "--address=x", "--kit=" + kit}},
+		{"--address", nil, []string{"check", "--kit=" + kit, "--address=x"}},
+		{"given twice", nil, []string{"restore", "--kit=x", "--kit=" + kit}},
+		{"given twice", nil, []string{"restore", "--path=x", "--kit=" + kit, "--path=y"}},
+		{"given twice", nil, []string{"backups", "disk", "--address=x", "--address=y"}},
+		{"line break", []string{"PKEXEC_UID=1000"}, []string{"restore", "--kit=" + kit, "--path=x\n\ny"}},
+		{"line break", []string{"PKEXEC_UID=1000"}, []string{"restore", "disk", "id", "/home/me\n/../../etc"}},
+		// These are fine.
+		{"missing.txt", nil, []string{"restore", "--kit=" + kit, "--path=x\ny"}},
+		{"missing.txt", []string{"PKEXEC_UID=1000"}, []string{"restore", "--kit=" + kit, "--path=x"}},
+		{"--repo and --source", nil, []string{"job", "set", "docs", "--exclude=a", "--exclude=b", "--source=a", "--source=b"}},
+	} {
+		c := cli{t: t, bin: bin, env: test.env}
+		c.mustFail(test.want, "", test.args...)
+	}
+}

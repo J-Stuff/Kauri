@@ -106,7 +106,7 @@ prompt opened with "Run as administrator".
   kauri version
 
 Every command except version also takes --address, to use a service that isn't at
-the usual address.
+the usual address. With --kit there is no service, so that is refused.
 `
 
 // errUsage means the command line made no sense.
@@ -136,6 +136,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if forSomeoneElse() && slices.ContainsFunc(args, misleads) {
+		return errors.New("a name with a line break or another invisible character in it can't be approved by an administrator: rename it, or run the command with sudo in a terminal")
+	}
 	commands := map[string]func([]string) error{
 		"status":       status,
 		"repo create":  repoCreate,
@@ -177,6 +180,11 @@ func newOptions() *options {
 // parse returns the arguments, and checks that there are n of them or as many as
 // one of the others. Flags can come before or after them.
 func (o *options) parse(args []string, n int, others ...int) ([]string, error) {
+	o.VisitAll(func(f *flag.Flag) {
+		if f.Name != "source" && f.Name != "exclude" {
+			f.Value = &once{Value: f.Value}
+		}
+	})
 	var found []string
 	for {
 		if err := o.Parse(args); err != nil {
@@ -191,6 +199,37 @@ func (o *options) parse(args []string, n int, others ...int) ([]string, error) {
 		return nil, errUsage
 	}
 	return found, nil
+}
+
+// once is a flag that can only be given once. All but the last would do nothing,
+// and could hide what does from whoever approves the command.
+type once struct {
+	flag.Value
+	given bool
+}
+
+func (o *once) Set(s string) error {
+	if o.given {
+		return errors.New("given twice")
+	}
+	o.given = true
+	return o.Value.Set(s)
+}
+
+// IsBoolFlag tells the flag package whether the flag goes without a value.
+func (o *once) IsBoolFlag() bool {
+	b, ok := o.Value.(interface{ IsBoolFlag() bool })
+	return ok && b.IsBoolFlag()
+}
+
+// withoutService refuses what a command with a recovery kit would ignore.
+func (o *options) withoutService() (err error) {
+	o.Visit(func(f *flag.Flag) {
+		if f.Name == "address" {
+			err = fmt.Errorf("%w: --address doesn't go with --kit, which needs no service", errUsage)
+		}
+	})
+	return err
 }
 
 // caller is one of the api package's endpoints.

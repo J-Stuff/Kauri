@@ -221,6 +221,9 @@ func restore(args []string) error {
 		return err
 	}
 	if *kitFile != "" {
+		if err := o.withoutService(); err != nil {
+			return err
+		}
 		return restoreWithKit(*kitFile, target, names, *overwrite)
 	}
 	if len(names) != 3 || *target != (targetFlags{}) {
