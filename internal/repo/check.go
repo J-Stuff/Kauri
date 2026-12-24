@@ -180,6 +180,9 @@ func (c *checker) readData(ctx context.Context, only map[content.ID]string) erro
 	if err != nil {
 		return err
 	}
+	if err := c.listFiles(ctx); err != nil {
+		return err
+	}
 	c.bad = map[content.ID]string{}
 	queue := make(chan []piece)
 	var wg sync.WaitGroup
@@ -191,9 +194,18 @@ func (c *checker) readData(ctx context.Context, only map[content.ID]string) erro
 					if c.stopped(ctx) != nil {
 						break
 					}
-					if _, err := r.GetContent(ctx, p.id); err != nil {
+					// Look first whether the target has it at all. Kopia tries for
+					// 11 seconds to read a piece of an empty file, and a disk may
+					// leave many of those after a power cut.
+					problem := c.stored(ctx, p.id)
+					if problem == "" {
+						if _, err := r.GetContent(ctx, p.id); err != nil {
+							problem = explainDamage(err)
+						}
+					}
+					if problem != "" {
 						c.mu.Lock()
-						c.bad[p.id] = explainDamage(err)
+						c.bad[p.id] = problem
 						c.mu.Unlock()
 					}
 				}
@@ -208,17 +220,26 @@ func (c *checker) readData(ctx context.Context, only map[content.ID]string) erro
 	return c.stopped(ctx)
 }
 
-// walk goes through all files and folders of the backups.
-func (c *checker) walk(ctx context.Context, mans []*snapshot.Manifest) (CheckResult, error) {
-	var res CheckResult
+// listFiles notes the sizes of the files that the target has now.
+func (c *checker) listFiles(ctx context.Context) error {
 	blobs, err := blob.ReadBlobMap(ctx, c.rep.BlobReader())
 	if err != nil {
-		return res, err
+		return err
 	}
-	c.sizes, c.seen = make(map[blob.ID]int64, len(blobs)), map[object.ID]damage{}
+	c.sizes = make(map[blob.ID]int64, len(blobs))
 	for id, m := range blobs {
 		c.sizes[id] = m.Length
 	}
+	return nil
+}
+
+// walk goes through all files and folders of the backups.
+func (c *checker) walk(ctx context.Context, mans []*snapshot.Manifest) (CheckResult, error) {
+	var res CheckResult
+	if err := c.listFiles(ctx); err != nil {
+		return res, err
+	}
+	c.seen = map[object.ID]damage{}
 	for _, m := range mans {
 		b := toBackup(m)
 		root, err := snapshotfs.SnapshotRoot(c.rep, m)
@@ -274,13 +295,17 @@ func storedAs(e fs.Entry) (id object.ID, slow bool) {
 }
 
 func (c *checker) folder(ctx context.Context, dir fs.Directory) damage {
+	id, _ := storedAs(dir)
+	if problem := c.object(ctx, id); problem != "" {
+		return lostFolder(ctx, dir, problem)
+	}
 	var entries []fs.Entry
 	err := fs.IterateEntries(ctx, dir, func(_ context.Context, e fs.Entry) error {
 		entries = append(entries, e)
 		return nil
 	})
 	if err != nil {
-		return lostFolder(ctx, dir, err)
+		return lostFolder(ctx, dir, explainDamage(err))
 	}
 	slices.SortFunc(entries, func(a, b fs.Entry) int { return cmp.Compare(a.Name(), b.Name()) })
 	found := make([]damage, len(entries))
@@ -312,7 +337,7 @@ func (c *checker) folder(ctx context.Context, dir fs.Directory) damage {
 
 // lostFolder describes a folder that can't be read. How many files were in it
 // is also noted in the folder above.
-func lostFolder(ctx context.Context, dir fs.Directory, err error) damage {
+func lostFolder(ctx context.Context, dir fs.Directory, problem string) damage {
 	lost := 0
 	if d, ok := dir.(fs.DirectoryWithSummary); ok {
 		if s, err := d.Summary(ctx); err == nil && s != nil {
@@ -320,28 +345,48 @@ func lostFolder(ctx context.Context, dir fs.Directory, err error) damage {
 		}
 	}
 	return damage{1 + lost, []Problem{{Message: fmt.Sprintf(
-		"the list of what is in this folder is lost, and with it %d files: %s", lost, explainDamage(err))}}}
+		"the list of what is in this folder is lost, and with it %d files: %s", lost, problem)}}}
 }
 
 func (c *checker) file(ctx context.Context, id object.ID) damage {
-	var problem string
-	parts, err := c.rep.VerifyObject(ctx, id)
-	if err != nil {
-		problem = explainDamage(err)
-	}
-	for _, p := range parts {
-		if problem = c.part(ctx, p); problem != "" {
-			break
-		}
-	}
+	problem := c.object(ctx, id)
 	if problem == "" {
 		return damage{}
 	}
 	return damage{1, []Problem{{Message: problem}}}
 }
 
+// object returns what is wrong with the data of a file or folder, or "".
+func (c *checker) object(ctx context.Context, id object.ID) string {
+	// The list of its parts has to be read, so look first whether it's there.
+	if list, ok := id.IndexObjectID(); ok {
+		if problem := c.object(ctx, list); problem != "" {
+			return problem
+		}
+	}
+	parts, err := c.rep.VerifyObject(ctx, id)
+	if err != nil {
+		return explainDamage(err)
+	}
+	for _, p := range parts {
+		if problem := c.part(ctx, p); problem != "" {
+			return problem
+		}
+	}
+	return ""
+}
+
 // part returns what is wrong with a piece of a file's data, or "".
 func (c *checker) part(ctx context.Context, id content.ID) string {
+	if problem := c.stored(ctx, id); problem != "" {
+		return problem
+	}
+	return c.bad[id]
+}
+
+// stored returns what is wrong, by name and size, with the file on the target
+// that has this piece, or "".
+func (c *checker) stored(ctx context.Context, id content.ID) string {
 	info, err := c.rep.ContentInfo(ctx, id)
 	if err != nil {
 		return explainDamage(err)
@@ -355,7 +400,7 @@ func (c *checker) part(ctx context.Context, id content.ID) string {
 	case size < int64(info.PackOffset)+int64(info.PackedLength):
 		return explainDamage(blob.ErrInvalidRange)
 	}
-	return c.bad[id]
+	return ""
 }
 
 // size returns the size of a file on the target, or -1 if it's missing. One that

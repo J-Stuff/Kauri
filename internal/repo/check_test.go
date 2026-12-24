@@ -18,6 +18,9 @@ import (
 	"time"
 
 	"github.com/j-stuff/kauri/internal/repo"
+	kopia "github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/content"
+	"github.com/kopia/kopia/repo/content/index"
 	"github.com/kopia/kopia/repo/logging"
 	"github.com/kopia/kopia/repo/manifest"
 	"github.com/kopia/kopia/repo/object"
@@ -195,7 +198,13 @@ func TestCheckFindsDamagedFiles(t *testing.T) {
 			}
 			r := openToCheck(t, cfg, id)
 			for _, full := range []bool{false, true} {
+				start := time.Now()
 				res := check(t, r, full)
+				// Kopia tries for 11 seconds to read a piece of an empty file, and
+				// one file can hold thousands of pieces.
+				if took := time.Since(start); took > time.Minute/2 {
+					t.Errorf("full %v: took %v", full, took)
+				}
 				if len(res.Backups) != 2 {
 					t.Errorf("checked %+v, want two backups", res.Backups)
 				}
@@ -373,6 +382,47 @@ func TestCheckFindsADamagedFolder(t *testing.T) {
 	}
 }
 
+// Kopia tries for 11 seconds to read a folder from an empty file. A big
+// repository has files with thousands of folders and nothing else.
+func TestCheckDoesNotWaitForAnEmptyFile(t *testing.T) {
+	t.Parallel()
+	cfg, id := createRepo(t)
+	closed(t, cfg, id, func(r *repo.Repo) { backup(t, r, sourceTree(t)) })
+	before := packs(t, cfg, "q")
+	kopiaWrite(t, openKopia(t, cfg, id), func(ctx context.Context, w kopia.DirectRepositoryWriter) error {
+		var folders []content.ID
+		err := w.ContentReader().IterateContents(ctx, content.IterateOptions{Range: index.PrefixRange("k")}, func(i content.Info) error {
+			folders = append(folders, i.ContentID)
+			return nil
+		})
+		for _, f := range folders {
+			err = errors.Join(err, w.ContentManager().RewriteContent(ctx, f))
+		}
+		return err
+	})
+	emptied := 0
+	for _, p := range packs(t, cfg, "q") {
+		if !slices.Contains(before, p) {
+			rewrite(t, p, func([]byte) []byte { return nil })
+			emptied++
+		}
+	}
+	if emptied != 1 {
+		t.Fatalf("emptied %d files, want the one with the folders", emptied)
+	}
+	r := openToCheck(t, cfg, id)
+	for _, full := range []bool{false, true} {
+		start := time.Now()
+		res := check(t, r, full)
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("full %v: took %v", full, took)
+		}
+		if len(res.Damaged) != 1 || !slices.Equal(paths(res.Damaged[0]), []string{"."}) || !strings.Contains(res.Damaged[0].Problems[0].Message, "cut short") {
+			t.Errorf("full %v: got %+v, want the whole backup cut short", full, res.Damaged)
+		}
+	}
+}
+
 // The list of backups is in there too. Without it there is no telling what is
 // damaged, which must not look like good news.
 func TestCheckWithoutTheListOfBackupsFails(t *testing.T) {
@@ -423,9 +473,9 @@ func TestCheckLooksTwiceBeforeItReportsDamage(t *testing.T) {
 	closed(t, cfg, id, func(r *repo.Repo) { backup(t, r, sourceTree(t)) })
 	r := openToCheck(t, cfg, id)
 	for _, full := range []bool{false, true} {
-		listed, returns := 0, 2
+		listed, looks := 0, 2
 		if full {
-			returns = 1 // it reads everything before the first list
+			looks = 4 // it also lists what there is before it reads
 		}
 		aside := filepath.Join(t.TempDir(), "pack")
 		pack := packs(t, cfg, "p")[0]
@@ -433,15 +483,15 @@ func TestCheckLooksTwiceBeforeItReportsDamage(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx := logging.WithLogger(context.Background(), logging.ToWriter(onListing(func() {
-			if listed++; listed == returns {
+			if listed++; listed == looks/2+1 { // the second time round
 				if err := os.Rename(aside, pack); err != nil {
 					t.Error(err)
 				}
 			}
 		})))
 		res, err := r.Check(ctx, full)
-		if err != nil || len(res.Damaged) != 0 || listed != 2 {
-			t.Errorf("full %v: got %+v, %v after looking %d times, want no damage after 2", full, res.Damaged, err, listed)
+		if err != nil || len(res.Damaged) != 0 || listed != looks {
+			t.Errorf("full %v: got %+v, %v after looking %d times, want no damage after %d", full, res.Damaged, err, listed, looks)
 		}
 	}
 }
