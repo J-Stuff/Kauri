@@ -86,6 +86,15 @@ prompt opened with "Run as administrator".
     file share. Give a <target> if the backups aren't where the kit says, such as
     when the disk has another drive letter or mount point.
 
+  kauri check REPO [--full]                     can the backups still be restored?
+  kauri check --kit FILE [<target>] [--full]    the same with only a kit
+
+    This changes nothing. It finds data that has gone missing from a repository or
+    was cut short, and says which files can't be restored. With --full it also
+    reads all data, which is the only way to find what has changed. That can take
+    hours, and S3 storage may charge for the download. Kauri does a check without
+    --full by itself every week, and kauri status says what it found.
+
   kauri service run [--state FOLDER]            run the background service
   kauri version
 
@@ -125,6 +134,7 @@ func run(args []string) error {
 		"backup":       backup,
 		"backups":      backups,
 		"restore":      restore,
+		"check":        check,
 		"service run":  serviceRun,
 		"version":      func([]string) error { fmt.Println(version()); return nil },
 		"help":         func([]string) error { fmt.Print(usage); return nil },

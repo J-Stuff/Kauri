@@ -87,6 +87,12 @@ func TestBackUpAndRestoreThroughTheAPI(t *testing.T) {
 	if err != nil || len(backups) != 1 || backups[0].ID != run.Results[0].BackupID {
 		t.Fatalf("got backups %+v, %v, want the one from %+v", backups, err, run)
 	}
+	for _, full := range []bool{false, true} {
+		res, err := Check.Call(ctx, c, CheckRequest{Repository: "disk", Full: full})
+		if err != nil || len(res.Backups) != 1 || len(res.Damaged) != 0 {
+			t.Errorf("Check, full %v: %+v, %v", full, res, err)
+		}
+	}
 	dest := filepath.Join(t.TempDir(), "restored")
 	if _, err := Restore.Call(ctx, c, RestoreRequest{Repository: "disk", BackupID: backups[0].ID, Folder: dest}); err != nil {
 		t.Fatal(err)
