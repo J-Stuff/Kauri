@@ -74,6 +74,7 @@ func (s *snapshotJob) run(t *testing.T) (Result, string, error) {
 }
 
 func TestJobUsesASnapshot(t *testing.T) {
+	t.Parallel()
 	s := newSnapshotJob(t)
 	res, file, err := s.run(t)
 	if err != nil || file != "frozen" || res.Snapshot != "btrfs" || res.NoSnapshot != "" || res.Warning != "" {
@@ -85,6 +86,7 @@ func TestJobUsesASnapshot(t *testing.T) {
 }
 
 func TestJobWithoutASnapshot(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name       string
 		set        func(*snapshotJob)
@@ -124,6 +126,7 @@ func TestJobWithoutASnapshot(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSnapshotJob(t)
 			c.set(s)
 			res, file, err := s.run(t)
@@ -153,6 +156,7 @@ func TestJobWithoutASnapshot(t *testing.T) {
 }
 
 func TestJobThatWantsNoSnapshot(t *testing.T) {
+	t.Parallel()
 	s := newSnapshotJob(t)
 	s.job.NoSnapshot = true
 	res, file, err := s.run(t)
@@ -167,6 +171,7 @@ func TestJobThatWantsNoSnapshot(t *testing.T) {
 
 // Nothing is wrong with the snapshot if the source is missing.
 func TestMissingSourceIsNotASnapshotProblem(t *testing.T) {
+	t.Parallel()
 	s := newSnapshotJob(t)
 	s.job.Sources = []string{filepath.Join(s.source, "gone")}
 	if res, _, err := s.run(t); err == nil || res.Warning != "" || res.NoSnapshot != "" {
@@ -187,6 +192,7 @@ func TestLeftoverSnapshotsAreRemovedAtStart(t *testing.T) {
 
 // Windows has no room for many shadow copies, and a service can run for months.
 func TestLeftoverSnapshotsAreRemovedBeforeABackup(t *testing.T) {
+	t.Parallel()
 	s := newSnapshotJob(t)
 	var steps []string
 	take := s.a.takeSnapshot

@@ -67,6 +67,7 @@ func addRepository(t *testing.T, a *Agent, name string) string {
 }
 
 func TestBackUpAndRestore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	a := newAgent(t, dir)
@@ -113,6 +114,7 @@ func TestBackUpAndRestore(t *testing.T) {
 
 // Nobody may rely on backups before proving they have saved the recovery key.
 func TestRepositoryIsUnusableUntilKeyIsConfirmed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	a := newAgent(t, dir)
@@ -151,6 +153,7 @@ func TestRepositoryIsUnusableUntilKeyIsConfirmed(t *testing.T) {
 }
 
 func TestConnectRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	target := Target{Path: t.TempDir()}
 	old := newAgent(t, t.TempDir())
@@ -183,6 +186,7 @@ func TestConnectRepository(t *testing.T) {
 }
 
 func TestCreateRepositoryFailureLeavesNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	a := newAgent(t, dir)
@@ -211,6 +215,7 @@ func TestCreateRepositoryFailureLeavesNothing(t *testing.T) {
 }
 
 func TestSetJobRefuses(t *testing.T) {
+	t.Parallel()
 	a := newAgent(t, t.TempDir())
 	addRepository(t, a, "disk")
 	target := a.Status().Repositories[0].Target.Path
@@ -253,6 +258,7 @@ func TestSetJobRefuses(t *testing.T) {
 }
 
 func TestOneBadSourceDoesNotStopTheOthers(t *testing.T) {
+	t.Parallel()
 	a := newAgent(t, t.TempDir())
 	addRepository(t, a, "disk")
 	gone, good := filepath.Join(t.TempDir(), "gone"), t.TempDir()
@@ -273,6 +279,7 @@ func TestOneBadSourceDoesNotStopTheOthers(t *testing.T) {
 }
 
 func TestRemove(t *testing.T) {
+	t.Parallel()
 	a := newAgent(t, t.TempDir())
 	addRepository(t, a, "disk")
 	target := a.Status().Repositories[0].Target.Path
@@ -392,6 +399,7 @@ func TestSavingAJobHoldsNobodyUp(t *testing.T) {
 }
 
 func TestSecretsStayOutOfStateAndStatus(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	a := newAgent(t, dir)
 	key := addRepository(t, a, "disk")
@@ -417,6 +425,7 @@ func TestSecretsStayOutOfStateAndStatus(t *testing.T) {
 // Backups are filed under the computer's name. If that changed with the
 // computer's, the job's rules would no longer reach the older ones.
 func TestComputerKeepsItsFirstName(t *testing.T) {
+	t.Parallel()
 	host, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
@@ -518,6 +527,7 @@ func TestSchedulerRunsDueJobs(t *testing.T) {
 // A backup cut short by a shutdown should run again at the next start, not wait
 // for its next turn.
 func TestCanceledRunIsNotRecorded(t *testing.T) {
+	t.Parallel()
 	a := newAgent(t, t.TempDir())
 	addRepository(t, a, "disk")
 	if err := a.SetJob(Job{Name: "j", Repository: "disk", Sources: []string{t.TempDir()}}); err != nil {
@@ -543,6 +553,7 @@ func TestCanceledRunIsNotRecorded(t *testing.T) {
 
 // What was checked when a job was saved may no longer be true when it runs.
 func TestRunJobChecksAgain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	a := newAgent(t, t.TempDir())
 	addRepository(t, a, "disk")
@@ -629,6 +640,7 @@ func TestRestoreDuringBackup(t *testing.T) {
 // A folder that keeps failing makes its job run every hour. The other folders
 // must not get a backup each time, which would push out their older ones.
 func TestRetryOnlyBacksUpWhatFailed(t *testing.T) {
+	t.Parallel()
 	a := newAgent(t, t.TempDir())
 	addRepository(t, a, "disk")
 	every, err := ParseSchedule("every 3h")
