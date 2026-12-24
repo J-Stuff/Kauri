@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -101,6 +102,12 @@ type Backup struct {
 	// describes the first few of them.
 	ProblemCount int
 	Problems     []Problem
+
+	// FilesBefore and Before are the number of files and the start of the last
+	// backup with more than twice as many files as this one, if there is one from
+	// the last 30 days, or ever if this one is empty. Only Backup sets them.
+	FilesBefore int
+	Before      time.Time
 
 	// Live lists the full paths of the folders that were read without the snapshot, because it
 	// doesn't have them. Only Backup sets it.
@@ -224,6 +231,11 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	if err := remove(); err != nil {
 		return nil, "", err
 	}
+	defer func() {
+		if err := remove(); err != nil {
+			slog.Warn("a file with the storage credentials couldn't be deleted", "error", err)
+		}
+	}()
 	cache := content.CachingOptions{
 		CacheDirectory:         filepath.Join(stateDir, id+".cache"),
 		ContentCacheSizeBytes:  100 << 20,
@@ -231,11 +243,6 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	}
 	if cfg.ReadOnly {
 		// An old cache only takes up space, so it's no reason not to restore.
-	defer func() {
-		if err := remove(); err != nil {
-			slog.Warn("a file with the storage credentials couldn't be deleted", "error", err)
-		}
-	}()
 		if err := os.RemoveAll(cache.CacheDirectory); err != nil {
 			slog.Warn("an old cache couldn't be deleted", "error", err)
 		}
@@ -301,12 +308,19 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	}
 	si := snapshot.SourceInfo{Host: r.host, UserName: userName, Path: source}
 
-	var man *snapshot.Manifest
+	var man, fuller *snapshot.Manifest
 	write := func(ctx context.Context, w kopia.RepositoryWriter) error {
 		previous, err := snapshot.FindPreviousManifests(ctx, w, si, nil)
 		if err != nil {
 			return err
 		}
+		// Kopia doesn't read a file again if its size and times are as they were.
+		// Some programs change a file without changing those, so the first backup
+		// of each month reads every file.
+		month := func(t time.Time) string { return t.UTC().Format("2006-01") }
+		previous = slices.DeleteFunc(previous, func(m *snapshot.Manifest) bool {
+			return month(m.StartTime.ToTime()) != month(w.Time())
+		})
 		u := upload.NewUploader(keepBackups{w})
 		u.CheckpointInterval = checkpointInterval
 		defer context.AfterFunc(ctx, u.Cancel)()
@@ -330,6 +344,11 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 					ErrSnapshotFailed, strings.Join(live.paths(source), ", "))
 			}
 		}
+		all, err := snapshot.ListSnapshots(ctx, w, si)
+		if err != nil {
+			return err
+		}
+		fuller = lastFuller(newestFirst(all, w.Time()), toBackup(man).Files, w.Time())
 		_, err = snapshot.SaveSnapshot(ctx, w, man)
 		return err
 	}
@@ -341,6 +360,10 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	}
 	b := toBackup(man)
 	b.Live = live.paths(source)
+	if fuller != nil {
+		f := toBackup(fuller)
+		b.FilesBefore, b.Before = f.Files, f.Start
+	}
 	return b, nil
 }
 

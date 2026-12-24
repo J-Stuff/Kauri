@@ -68,4 +68,5 @@ func (a *Agent) fromSnapshot(ctx context.Context, opened *repo.Repo, job Job, so
 func (r *Result) fill(b repo.Backup) {
 	r.BackupID, r.Files, r.Bytes, r.Live = b.ID, b.Files, b.Bytes, b.Live
 	r.ProblemCount, r.Problems = b.ProblemCount, b.Problems
+	r.FilesBefore, r.Before = b.FilesBefore, b.Before
 }

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kopia/kopia/fs"
 	kopia "github.com/kopia/kopia/repo"
@@ -21,16 +22,20 @@ import (
 	"github.com/kopia/kopia/snapshot/upload"
 )
 
+// keepFuller is how long Prune keeps a backup from before most files went missing.
+const keepFuller = 30 * 24 * time.Hour
+
 // checkpointInterval is how often a long backup saves its progress.
 var checkpointInterval = upload.DefaultCheckpointInterval
 
 // Retention says how many backups of a folder to keep. Zero means none for that rule.
 //
 // A backup is kept if any rule covers it. Latest counts backups. The others
-// keep the last backup of each hour, day, week, month or year, going back that
-// many from the newest backup. A period without backups still counts: Daily: 7
-// reaches back a week, however few backups that week has. Hours, days, months
-// and years are in UTC; weeks start on Monday, local time.
+// keep the last backup of that many hours, days, weeks, months or years. Only
+// those with a backup count: Daily: 7 keeps the last seven days that have one,
+// however long ago. So a computer that was off for a year, or whose clock was
+// wrong, doesn't lose its history to the next backup. Periods are in UTC, and
+// weeks start on Monday.
 type Retention struct {
 	Latest  int `json:"latest,omitempty"`
 	Hourly  int `json:"hourly,omitempty"`
@@ -46,9 +51,12 @@ type Retention struct {
 //
 // The newest completed backup is always kept. So is the newest of those with the
 // fewest problems, because a failing disk can leave most files out of every
-// backup since. Backups pinned with the kopia tool or dated in the future are
-// also kept. A Retention that is all zero or has a
-// negative number is an error. Prune also removes the checkpoints an
+// backup since. If the newest has less than half the files of an earlier one, the
+// last such backup is kept until it is 30 days old, because a disk may not have
+// been mounted. Backups pinned with the kopia tool or dated in the future are
+// also kept. A Retention that is all zero or has a negative number is an error.
+//
+// Prune also removes the checkpoints an
 // interrupted backup leaves, except recent ones that the next backup can
 // resume from. They aren't included in the result.
 func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, error) {
@@ -63,7 +71,6 @@ func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, e
 		return 0, err
 	}
 	si := snapshot.SourceInfo{Host: r.host, UserName: userName, Path: source}
-	rules := keep.policy()
 
 	deleted := 0
 	prune := func(ctx context.Context, w kopia.RepositoryWriter) error {
@@ -73,25 +80,26 @@ func (r *Repo) Prune(ctx context.Context, source string, keep Retention) (int, e
 		}
 		// The rules count back from the newest backup. One made while the
 		// clock was ahead would make every backup since look old.
-		now := fs.UTCTimestampFromTime(w.Time())
-		var mans []*snapshot.Manifest
-		for _, m := range all {
-			if !m.StartTime.After(now) {
-				mans = append(mans, m)
-			}
-		}
-		rules.ComputeRetentionReasons(mans)
-		mans = snapshot.SortByTime(mans, true)
+		now := w.Time()
+		mans := newestFirst(all, now)
+		// Kopia decides only which checkpoints to keep.
+		(&policy.RetentionPolicy{}).ComputeRetentionReasons(mans)
 		newest, best := alwaysKeep(mans)
+		var fuller *snapshot.Manifest
+		if newest != nil {
+			fuller = lastFuller(mans, toBackup(newest).Files, now)
+		}
+		covered := keep.covers(mans)
 		for _, m := range mans {
 			completed := m.IncompleteReason == ""
-			if m == newest || m == best { // whatever the rules say
-				continue
+			wanted := m == newest || m == best || m == fuller || covered[m]
+			if !completed {
+				// Kopia keeps recent checkpoints, also one that was still being
+				// saved when its backup finished. That one starts with it.
+				leftover := newest != nil && !m.StartTime.After(newest.StartTime)
+				wanted = len(m.RetentionReasons) > 0 && !leftover
 			}
-			// Kopia's rules keep recent checkpoints, also one that was still
-			// being saved when its backup finished. That one starts with it.
-			leftover := !completed && newest != nil && !m.StartTime.After(newest.StartTime)
-			if len(m.RetentionReasons) > 0 && !leftover || len(m.Pins) > 0 {
+			if wanted || len(m.Pins) > 0 {
 				continue
 			}
 			if err := w.DeleteManifest(ctx, m.ID); err != nil {
@@ -130,6 +138,32 @@ func alwaysKeep(newestFirst []*snapshot.Manifest) (newest, best *snapshot.Manife
 	return newest, best
 }
 
+// newestFirst sorts backups, and leaves out those dated in the future.
+func newestFirst(all []*snapshot.Manifest, now time.Time) []*snapshot.Manifest {
+	var mans []*snapshot.Manifest
+	for _, m := range all {
+		if !m.StartTime.After(fs.UTCTimestampFromTime(now)) {
+			mans = append(mans, m)
+		}
+	}
+	return snapshot.SortByTime(mans, true)
+}
+
+// lastFuller returns the last completed backup with more than twice as many
+// files as given, or nil. It ignores those over 30 days old, unless there are no
+// files now.
+func lastFuller(newestFirst []*snapshot.Manifest, files int, now time.Time) *snapshot.Manifest {
+	for _, m := range newestFirst {
+		if files > 0 && now.Sub(m.StartTime.ToTime()) > keepFuller {
+			return nil
+		}
+		if m.IncompleteReason == "" && toBackup(m).Files > 2*files {
+			return m
+		}
+	}
+	return nil
+}
+
 // Check returns an error if a rule has a negative number.
 func (k Retention) Check() error {
 	if min(k.Latest, k.Hourly, k.Daily, k.Weekly, k.Monthly, k.Annual) < 0 {
@@ -158,21 +192,31 @@ func (k Retention) String() string {
 	return strings.Join(rules, ", ")
 }
 
-func (k Retention) policy() *policy.RetentionPolicy {
-	limit := func(n int) *policy.OptionalInt {
-		// Kopia overflows on huge numbers and then keeps nothing. A million
-		// hours is over a century.
-		o := policy.OptionalInt(min(n, 1_000_000))
-		return &o
+// covers returns the completed backups that the rules keep.
+func (k Retention) covers(newestFirst []*snapshot.Manifest) map[*snapshot.Manifest]bool {
+	covered := map[*snapshot.Manifest]bool{}
+	for _, rule := range []struct {
+		n      int
+		period func(*snapshot.Manifest, time.Time) string
+	}{
+		{k.Latest, func(m *snapshot.Manifest, _ time.Time) string { return string(m.ID) }},
+		{k.Hourly, func(_ *snapshot.Manifest, t time.Time) string { return t.Format("2006-01-02 15") }},
+		{k.Daily, func(_ *snapshot.Manifest, t time.Time) string { return t.Format("2006-01-02") }},
+		{k.Weekly, func(_ *snapshot.Manifest, t time.Time) string { return fmt.Sprint(t.ISOWeek()) }},
+		{k.Monthly, func(_ *snapshot.Manifest, t time.Time) string { return t.Format("2006-01") }},
+		{k.Annual, func(_ *snapshot.Manifest, t time.Time) string { return t.Format("2006") }},
+	} {
+		seen := map[string]bool{}
+		for _, m := range newestFirst {
+			if m.IncompleteReason != "" || len(seen) >= rule.n {
+				continue
+			}
+			if p := rule.period(m, m.StartTime.ToTime().UTC()); !seen[p] {
+				seen[p], covered[m] = true, true
+			}
+		}
 	}
-	return &policy.RetentionPolicy{
-		KeepLatest:  limit(k.Latest),
-		KeepHourly:  limit(k.Hourly),
-		KeepDaily:   limit(k.Daily),
-		KeepWeekly:  limit(k.Weekly),
-		KeepMonthly: limit(k.Monthly),
-		KeepAnnual:  limit(k.Annual),
-	}
+	return covered
 }
 
 // Maintain does whatever repository upkeep is due, which is what frees the

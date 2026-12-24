@@ -18,6 +18,7 @@ import (
 	"github.com/j-stuff/kauri/internal/repo"
 	kfs "github.com/kopia/kopia/fs"
 	kopia "github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/blob/filesystem"
 	"github.com/kopia/kopia/repo/content"
 	"github.com/kopia/kopia/repo/maintenance"
 	"github.com/kopia/kopia/repo/manifest"
@@ -26,12 +27,29 @@ import (
 	"github.com/kopia/kopia/snapshot/upload"
 )
 
-// openKopia opens the repository with Kopia directly, over the connection that
-// an earlier repo.Open left in cfg.StateDir.
+// openKopia opens the repository with Kopia directly.
 func openKopia(t *testing.T, cfg repo.Config, id string) kopia.DirectRepository {
 	t.Helper()
-	ctx := context.Background()
-	rep, err := kopia.Open(repo.Guarded(ctx, id), filepath.Join(cfg.StateDir, id+".config"), testKey.Reveal(), nil)
+	ctx := repo.Guarded(context.Background(), id)
+	st, err := filesystem.New(ctx, &filesystem.Options{Path: cfg.Path}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Kauri's own name for this computer, which decides who owns the maintenance.
+	host := cfg.Computer
+	if host == "" {
+		if host, err = os.Hostname(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configFile := filepath.Join(t.TempDir(), "kopia.config")
+	err = kopia.Connect(ctx, configFile, st, testKey.Reveal(), &kopia.ConnectOptions{
+		ClientOptions: kopia.ClientOptions{Hostname: host, Username: "kauri"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := kopia.Open(ctx, configFile, testKey.Reveal(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +151,17 @@ func (h *history) assertManifests(t *testing.T, want ...string) {
 	}
 }
 
+// files gives a backup another number of files and problems.
+func files(count int64, problems int) func(*snapshot.Manifest) {
+	return func(m *snapshot.Manifest) {
+		root := *m.RootEntry
+		summary := *root.DirSummary
+		summary.TotalFileCount, summary.FatalErrorCount = count, problems
+		root.DirSummary = &summary
+		m.RootEntry = &root
+	}
+}
+
 func checkpoint(m *snapshot.Manifest) { m.IncompleteReason = upload.IncompleteReasonCheckpoint }
 
 func TestPruneKeepsWhatTheRulesCover(t *testing.T) {
@@ -153,7 +182,7 @@ func TestPruneKeepsWhatTheRulesCover(t *testing.T) {
 		want string
 	}{
 		{"latest", repo.Retention{Latest: 2}, "ab"},
-		{"hourly", repo.Retention{Hourly: 4}, "ac"},
+		{"hourly", repo.Retention{Hourly: 4}, "acde"},
 		{"daily", repo.Retention{Daily: 2}, "ad"},
 		{"weekly", repo.Retention{Weekly: 2}, "ae"},
 		{"monthly", repo.Retention{Monthly: 2}, "af"},
@@ -201,6 +230,23 @@ func TestPruneKeepsWhatTheRulesCover(t *testing.T) {
 			t.Errorf("%s: kept %q, want %q", tc.name, kept, tc.want)
 		}
 	}
+}
+
+// A computer that was off for a while, or whose clock was once far ahead, must
+// not lose its history to the next backup.
+func TestPruneCountsOnlyPeriodsWithBackups(t *testing.T) {
+	t.Parallel()
+	h := newHistory(t)
+	last := time.Date(2020, 6, 30, 9, 0, 0, 0, time.UTC)
+	var days []string // newest first
+	for i := range 10 {
+		days = append(days, h.add(t, last.AddDate(0, 0, -i)))
+	}
+	newest := h.add(t, last.AddDate(3, 0, 0))
+	if n := h.prune(t, h.src, repo.Retention{Daily: 7}); n != 4 {
+		t.Errorf("Prune = %d, want 4", n)
+	}
+	h.assertManifests(t, append(days[:6:6], newest)...)
 }
 
 func TestPruneRefusesRetentionThatKeepsNothing(t *testing.T) {
@@ -562,15 +608,6 @@ func TestSpaceIsReclaimedAndTheKeptBackupRestores(t *testing.T) {
 // A disk that starts to fail gives backups with most files missing. They must
 // not push out the last good one.
 func TestPruneKeepsTheMostCompleteBackup(t *testing.T) {
-	files := func(count int64, problems int) func(*snapshot.Manifest) {
-		return func(m *snapshot.Manifest) {
-			root := *m.RootEntry
-			summary := *root.DirSummary
-			summary.TotalFileCount, summary.FatalErrorCount = count, problems
-			root.DirSummary = &summary
-			m.RootEntry = &root
-		}
-	}
 	h := newHistory(t)
 	now := time.Now()
 	h.add(t, now.Add(-7*time.Hour), files(100, 1))
@@ -581,4 +618,91 @@ func TestPruneKeepsTheMostCompleteBackup(t *testing.T) {
 	latest := h.add(t, now.Add(-2*time.Hour), files(3, 97))
 	h.prune(t, h.src, repo.Retention{Latest: 1})
 	h.assertManifests(t, good, latest)
+}
+
+// Most files can be gone without a single problem: a disk under the folder isn't
+// mounted, or someone deleted them by mistake.
+func TestPruneKeepsTheLastFullerBackup(t *testing.T) {
+	day := 24 * time.Hour
+	h := newHistory(t)
+	now := time.Now()
+	h.add(t, now.Add(-22*day), files(100, 0))
+	fuller := h.add(t, now.Add(-20*day), files(90, 0))
+	h.add(t, now.Add(-2*day), files(40, 0))
+	latest := h.add(t, now.Add(-1*day), files(40, 0))
+	h.prune(t, h.src, repo.Retention{Latest: 1})
+	h.assertManifests(t, fuller, latest)
+
+	// It doesn't stay for ever, or deleting files would never free their space.
+	h = newHistory(t)
+	h.add(t, now.Add(-31*day), files(90, 0))
+	latest = h.add(t, now.Add(-1*day), files(40, 0))
+	h.prune(t, h.src, repo.Retention{Latest: 1})
+	h.assertManifests(t, latest)
+}
+
+func TestBackupSaysThatMostFilesAreGone(t *testing.T) {
+	day := 24 * time.Hour
+	h := newHistory(t) // its folder has one file
+	now := time.Now()
+	h.add(t, now.Add(-20*day), files(3, 0))
+	h.add(t, now.Add(-1*day), files(2, 0)) // not more than twice as many
+	b := backup(t, openRepo(t, h.cfg, h.id), h.src)
+	if b.FilesBefore != 3 || b.Before.Sub(now.Add(-20*day)).Abs() > time.Second {
+		t.Errorf("one file is left, and the backup says there were %d on %v", b.FilesBefore, b.Before)
+	}
+
+	// An empty folder is worth a warning however long ago there were files.
+	other := newHistory(t)
+	other.add(t, now.Add(-100*day), files(1, 0))
+	if err := os.Remove(filepath.Join(other.src, "f.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if b := backup(t, openRepo(t, other.cfg, other.id), other.src); b.Files != 0 || b.FilesBefore != 1 {
+		t.Errorf("a backup with %d files says there were %d", b.Files, b.FilesBefore)
+	}
+
+	same := newHistory(t)
+	same.add(t, now.Add(-1*day))
+	if b := backup(t, openRepo(t, same.cfg, same.id), same.src); b.FilesBefore != 0 || !b.Before.IsZero() {
+		t.Errorf("nothing is gone, but the backup says there were %d files", b.FilesBefore)
+	}
+}
+
+// Some programs change a file and put its time back, and a disk can damage one
+// without anyone writing to it. Such a file looks like the one in the last backup.
+func TestFirstBackupOfAMonthReadsEveryFile(t *testing.T) {
+	h := newHistory(t)
+	file := filepath.Join(h.src, "f.txt")
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(content string) {
+		t.Helper()
+		write(t, file, []byte(content))
+		if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.add(t, time.Now().AddDate(0, -1, -3))
+	for _, tc := range []struct{ now, backedUp string }{
+		{"HELLO", "HELLO"}, // the first of this month
+		{"later", "HELLO"}, // shows that the test fools the ordinary check
+	} {
+		change(tc.now)
+		r := openRepo(t, h.cfg, h.id)
+		b := backup(t, r, h.src)
+		dest := filepath.Join(t.TempDir(), "d")
+		if err := r.Restore(context.Background(), b.ID, dest, repo.RestoreOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(dest, "f.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tc.backedUp {
+			t.Errorf("the file has %q, and its backup %q, want %q", tc.now, got, tc.backedUp)
+		}
+	}
 }

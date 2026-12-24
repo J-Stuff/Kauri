@@ -82,7 +82,13 @@ func TestNothingIsDeletedAfterAnEmptyOrFailedBackup(t *testing.T) {
 	if err := os.Remove(filepath.Join(src, "f")); err != nil {
 		t.Fatal(err)
 	}
-	runJob(t, a, "j")
+	empty := runJob(t, a, "j")
+	if r := empty.Results[0]; r.FilesBefore != 1 || r.Before.IsZero() {
+		t.Errorf("the run doesn't say that all files are gone: %+v", r)
+	}
+	if j := a.Overview().Jobs[0]; !j.Warned {
+		t.Error("members don't see that something is wrong")
+	}
 	if n := backupsOf(t, a, src); n != 2 {
 		t.Errorf("%d backups after an empty one, want 2", n)
 	}
@@ -118,6 +124,34 @@ func TestSetJobRefusesRulesThatCannotWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	setJob(t, a, "year", repo.Retention{Daily: 30}, src) // a job doesn't clash with itself
+}
+
+// The backups without the excluded files would push out the ones with them.
+func TestSetJobRefusesOtherExcludesWhenBackupsAreDeleted(t *testing.T) {
+	a := newAgent(t, t.TempDir())
+	addRepository(t, a, "disk")
+	src, all := folder(t), folder(t)
+	set := func(name, source string, keep repo.Retention, exclude ...string) error {
+		return a.SetJob(Job{Name: name, Repository: "disk", Sources: []string{source}, Keep: keep, Exclude: exclude})
+	}
+	week := repo.Retention{Daily: 7}
+	if err := set("full", src, week); err != nil {
+		t.Fatal(err)
+	}
+	if err := set("light", src, week, "*.iso"); err == nil {
+		t.Error("accepted a job that would delete the full backups")
+	}
+	if err := set("full", src, week, "*.iso"); err != nil {
+		t.Errorf("a job clashes with itself: %v", err)
+	}
+	if err := set("light", src, week, "*.iso"); err != nil {
+		t.Errorf("the same excludes: %v", err)
+	}
+	for _, exclude := range []string{"*.iso", "*.tmp"} { // nothing is deleted
+		if err := set("all"+exclude[2:], all, repo.Retention{}, exclude); err != nil {
+			t.Errorf("without rules: %v", err)
+		}
+	}
 }
 
 func TestRunMaintainsTheRepository(t *testing.T) {

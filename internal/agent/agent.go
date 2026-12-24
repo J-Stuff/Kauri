@@ -123,6 +123,10 @@ type Result struct {
 
 	// Snapshot is the kind of snapshot the files came from: btrfs, lvm, zfs or
 	// vss. If it's empty, they were read while programs could change them.
+	// See repo.Backup.
+	FilesBefore int       `json:"filesBefore,omitempty"`
+	Before      time.Time `json:"before,omitzero"`
+
 	Snapshot string `json:"snapshot,omitempty"`
 	// Live lists folders that weren't in the snapshot and were read as they are.
 	Live []string `json:"live,omitempty"`
@@ -425,13 +429,21 @@ func (a *Agent) SetJob(j Job) error {
 		// Backups are deleted by folder, not by job, so one job's rules would
 		// delete the other's backups.
 		for _, other := range s.Jobs {
-			if other.Name == j.Name || other.Repository != j.Repository || other.Keep == j.Keep {
+			if other.Name == j.Name || other.Repository != j.Repository {
+				continue
+			}
+			clash := ""
+			if other.Keep != j.Keep {
+				clash = fmt.Sprintf("keeps different backups (%s)", other.Keep)
+			} else if j.Keep != (repo.Retention{}) && !slices.Equal(other.Exclude, j.Exclude) {
+				clash = "leaves out different files, and each job would delete the other's backups"
+			}
+			if clash == "" {
 				continue
 			}
 			for _, source := range j.Sources {
 				if slices.Contains(other.Sources, source) {
-					return fmt.Errorf("job %q also backs up %s to %q, but keeps different backups (%s)",
-						other.Name, source, j.Repository, other.Keep)
+					return fmt.Errorf("job %q also backs up %s to %q, but %s", other.Name, source, j.Repository, clash)
 				}
 			}
 		}
