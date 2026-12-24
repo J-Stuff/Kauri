@@ -84,6 +84,9 @@ Use **Installed apps** on Windows, `sudo apt remove kauri`, or
 and keys, in `C:\ProgramData\Kauri` or `/var/lib/kauri`. Before you delete that
 folder, make sure that you still have your recovery kits.
 
+On Windows, installing a newer version turns the Kauri service on again if you had
+disabled it.
+
 ## Reporting a problem
 
 Say which system you use, what you did, and what `kauri version` prints. Add the

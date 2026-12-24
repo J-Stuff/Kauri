@@ -18,6 +18,9 @@ They back up folders to a local folder, a file share or S3-compatible storage, o
 a schedule if you like, leave out files you name, delete old backups by the rules
 you set, and restore. S3 has only been tested with one server, VersityGW.
 
+[What a backup holds](docs/what-is-backed-up.md) lists what isn't kept, such as
+NTFS permissions, and which old backups are deleted.
+
 Known limitations:
 
 - Kauri can only log in to a file share on Windows. On Linux, mount the share and
