@@ -17,6 +17,11 @@ anyway**. If you'd rather not, stop here: that's a sensible choice for unsigned
 software. Then open a new prompt with **Run as administrator** and use it for the
 commands below.
 
+On Windows 11, **Smart App Control** may block Kauri completely, without a way to
+allow only this program. To see whether it is on, open **Windows Security**, then
+**App & browser control**. If it is on, test on another computer: don't turn it
+off for Kauri.
+
 **Debian or Ubuntu:** `sudo apt install ./kauri_VERSION_amd64.deb`
 
 **Fedora, Red Hat or similar:** `sudo dnf install ./kauri-VERSION.x86_64.rpm`
