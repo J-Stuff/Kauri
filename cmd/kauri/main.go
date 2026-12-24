@@ -23,6 +23,7 @@ import (
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
+	"github.com/j-stuff/kauri/internal/elevate"
 )
 
 const usage = `usage: kauri <command>
@@ -45,7 +46,7 @@ prompt opened with "Run as administrator".
       --s3-endpoint HOST --s3-bucket BUCKET [--s3-prefix FOLDER]
           [--s3-region REGION] [--s3-ca FILE]
 
-  kauri job set NAME --repo REPO --source FOLDER [--source FOLDER]...
+  kauri job set NAME --repo REPO --source FOLDER [--source FOLDER]... [--new]
       [--schedule "daily 02:00" | "every 6h" | manual]
       [--require-snapshot | --no-snapshot]
       [--keep-latest N] [--keep-hourly N] [--keep-daily N] [--keep-weekly N]
@@ -55,7 +56,7 @@ prompt opened with "Run as administrator".
     followed by deleting those of the same folder that no option covers.
     --keep-daily 7 keeps the last backup of each of the last 7 days that have
     one. The other periods work the same way.
-    Setting a job again replaces all of its options.
+    Setting a job again replaces all of its options. With --new that fails.
 
     Kauri reads files from a snapshot of the disk where the system can make one,
     so that programs can keep using them. Otherwise it reads them as they are.
@@ -112,7 +113,14 @@ the usual address.
 var errUsage = errors.New("wrong usage")
 
 func main() {
-	err := run(os.Args[1:])
+	args := os.Args[1:]
+	do := run
+	if last := len(args) - 1; last >= 0 && strings.HasPrefix(args[last], elevate.Flag) {
+		channel := strings.TrimPrefix(args[last], elevate.Flag)
+		args = args[:last]
+		do = func(args []string) error { return runForWindow(channel, args) }
+	}
+	err := do(args)
 	if err == errUsage {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -209,11 +217,15 @@ func cancellable(do func(context.Context) error) error {
 	if !signal.Ignored(syscall.SIGHUP) {
 		signals = append(signals, syscall.SIGHUP)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), signals...)
+	base, cancelled := context.Background(), errors.New("cancelled")
+	if window != nil {
+		base, cancelled = window.Context(), elevate.ErrStopped
+	}
+	ctx, stop := signal.NotifyContext(base, signals...)
 	defer stop()
 	err := do(ctx)
 	if ctx.Err() != nil && !errors.Is(err, agent.ErrLeftBehind) {
-		return errors.New("cancelled")
+		return cancelled
 	}
 	return err
 }

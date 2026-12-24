@@ -26,7 +26,13 @@ var (
 
 // ErrNoGroup means that this computer doesn't have the group. Then there is no
 // address for its members either.
-var ErrNoGroup = errors.New("there is no group named " + membersGroup)
+var ErrNoGroup = errors.New("there is no group named " + MembersGroup)
+
+// CheckGroup returns ErrNoGroup if this computer doesn't have the group.
+func CheckGroup() error {
+	_, err := findGroup(MembersGroup)
+	return err
+}
 
 // maxMembers is how many connections members can have at once, all together.
 const maxMembers = 32
@@ -34,7 +40,7 @@ const maxMembers = 32
 // ListenMembers opens the address for members that goes with the service's own
 // address.
 func ListenMembers(address string) (net.Listener, error) {
-	group, err := findGroup(membersGroup)
+	group, err := findGroup(MembersGroup)
 	if err != nil {
 		return nil, err
 	}

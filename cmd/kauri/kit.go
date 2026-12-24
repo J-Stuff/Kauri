@@ -79,13 +79,16 @@ func useKit(kitFile string, flags *targetFlags, do func(context.Context, *repo.R
 func kitAdvice(err error, target agent.Target, smbUser string) error {
 	missing := errors.Is(err, repo.ErrTargetMissing)
 	if strings.HasPrefix(target.Path, `\\`) && smbUser == "" && (missing || errors.Is(err, fs.ErrPermission)) {
-		err = fmt.Errorf("%w\nIf that file share needs a login, add --smb-user USER", err)
+		err = fmt.Errorf("%w\nIf that file share needs a login, %s", err,
+			say("add --smb-user USER", "fill in the user name and password"))
 	}
 	if missing || errors.Is(err, repo.ErrNotARepository) || errors.Is(err, repo.ErrWrongRepository) {
-		err = fmt.Errorf("%w\nIf the backups are somewhere else now, say where, such as with --path FOLDER", err)
+		err = fmt.Errorf("%w\nIf the backups are somewhere else now, %s", err,
+			say("say where, such as with --path FOLDER", "say where they are"))
 	}
 	if errors.As(err, new(x509.UnknownAuthorityError)) {
-		err = fmt.Errorf("%w\nIf the storage server has its own certificate authority, add --s3-ca FILE with its certificate", err)
+		err = fmt.Errorf("%w\nIf the storage server has its own certificate authority, %s", err,
+			say("add --s3-ca FILE with its certificate", "choose the file with its certificate"))
 	}
 	return err
 }
@@ -100,7 +103,8 @@ func (t *targetFlags) fillIn(kit agent.Target) error {
 			t.s3.Region = s3.Region
 		}
 	case !filepath.IsAbs(kit.Path):
-		return fmt.Errorf("the kit was made on another system, where the backups were in %s: say where they are now, with --path FOLDER", show(kit.Path))
+		return fmt.Errorf("the kit was made on another system, where the backups were in %s: say where they are now%s", show(kit.Path),
+			say(", with --path FOLDER", ""))
 	default:
 		t.path = kit.Path
 	}

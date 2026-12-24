@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
+	"github.com/j-stuff/kauri/internal/elevate"
 	"github.com/j-stuff/kauri/internal/repo"
 )
 
@@ -39,6 +41,7 @@ func jobSet(args []string) error {
 		j.Schedule, err = agent.ParseSchedule(s)
 		return err
 	})
+	onlyNew := o.Bool("new", false, "")
 	o.IntVar(&j.Keep.Latest, "keep-latest", 0, "")
 	o.IntVar(&j.Keep.Hourly, "keep-hourly", 0, "")
 	o.IntVar(&j.Keep.Daily, "keep-daily", 0, "")
@@ -53,6 +56,15 @@ func jobSet(args []string) error {
 		return fmt.Errorf("%w: a job needs --repo and --source", errUsage)
 	}
 	j.Name = names[0]
+	if *onlyNew {
+		s, err := call(o, api.GetStatus, api.None{})
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(s.Jobs, func(old agent.Job) bool { return old.Name == j.Name }) {
+			return fmt.Errorf("there is already a job named %q", j.Name)
+		}
+	}
 	if _, err := call(o, api.SetJob, j); err != nil {
 		return err
 	}
@@ -185,6 +197,10 @@ func backups(args []string) error {
 }
 
 func printBackups(list []repo.Backup) error {
+	if window != nil {
+		window.SetResult(elevate.Result{Backups: list})
+		return nil
+	}
 	w := newTable()
 	fmt.Fprintln(w, "DATE\tFOLDER\tFILES\tSIZE\tBACKUP ID")
 	for _, b := range list {
@@ -232,6 +248,10 @@ func status(args []string) error {
 	s, err := call(o, api.GetStatus, api.None{})
 	if err != nil {
 		return err
+	}
+	if window != nil {
+		window.SetResult(elevate.Result{Status: &s})
+		return nil
 	}
 	w, warnings := newTable(), ""
 	fmt.Fprintln(w, "REPOSITORY\tLOCATION\tSTATE")

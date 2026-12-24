@@ -309,6 +309,7 @@ jobs:
             prove ./internal/repo '^TestCloud'
             prove ./internal/volume '^(TestVSS|TestIdentifyAndFind$)'
             prove ./internal/smb '^TestLocalSystemService'
+            prove ./internal/elevate '^Test(Pipe|ShellExecute)'
             prove ./internal/agent '^TestWindowsFileShare$'
           else
             prove ./internal/agent '^TestMountedFileShare$'

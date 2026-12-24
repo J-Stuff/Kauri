@@ -17,7 +17,8 @@ import (
 	"syscall"
 )
 
-const membersGroup = "kauri"
+// MembersGroup is the name of the group.
+const MembersGroup = "kauri"
 
 // findGroup returns the ID of a group.
 func findGroup(name string) (int, error) {

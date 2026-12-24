@@ -51,16 +51,23 @@ type JobOverview struct {
 
 // Overview says how the jobs are doing.
 func (a *Agent) Overview() Overview {
+	o := a.Status().Overview()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	for i := range o.Jobs {
+		o.Jobs[i].Waiting = slices.Contains(a.asked, o.Jobs[i].Name)
+	}
+	return o
+}
+
+// Overview is the part of the status that isn't only for administrators. It
+// doesn't know which jobs are waiting.
+func (s Status) Overview() Overview {
 	o := Overview{Jobs: []JobOverview{}}
-	for _, j := range a.state.Jobs {
-		v := JobOverview{
-			Name: j.Name, Repository: j.Repository, Schedule: j.Schedule,
-			Waiting: slices.Contains(a.asked, j.Name), LastSuccess: j.LastSuccess,
-		}
-		if j.Name == a.running {
-			v.Running = a.since
+	for _, j := range s.Jobs {
+		v := JobOverview{Name: j.Name, Repository: j.Repository, Schedule: j.Schedule, LastSuccess: j.LastSuccess}
+		if j.Name == s.Running {
+			v.Running = s.RunningSince
 		}
 		if l := j.Last; l != nil {
 			v.LastStart, v.LastEnd = l.Start, l.End
@@ -70,7 +77,7 @@ func (a *Agent) Overview() Overview {
 				v.Warned = v.Warned || r.FilesBefore > 0
 			}
 		}
-		if r := a.state.repository(j.Repository); r != nil {
+		if r := s.repository(j.Repository); r != nil {
 			v.Damaged, v.CheckFailed = len(r.Checks.Damaged()) > 0, r.Checks.Failed != nil
 		}
 		o.Jobs = append(o.Jobs, v)

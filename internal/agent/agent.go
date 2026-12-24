@@ -417,7 +417,7 @@ func checkExclude(patterns, sources []string) error {
 
 // SetJob adds a job, or replaces the one with the same name.
 func (a *Agent) SetJob(j Job) error {
-	if err := checkName(j.Name); err != nil {
+	if err := CheckName(j.Name); err != nil {
 		return err
 	}
 	if len(j.Sources) == 0 {
@@ -808,7 +808,8 @@ func repoConfig(target Target, cred Credentials, stateDir string) repo.Config {
 // Names become file names, so they are kept simple on purpose.
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
-func checkName(name string) error {
+// CheckName returns an error unless a repository or job can have this name.
+func CheckName(name string) error {
 	if !validName.MatchString(name) {
 		return fmt.Errorf("%q can't be a name: use up to 63 lower-case letters, digits, dashes and underscores", name)
 	}
@@ -816,7 +817,7 @@ func checkName(name string) error {
 }
 
 func (a *Agent) checkNewRepository(name string, t Target, c Credentials) (Target, error) {
-	if err := checkName(name); err != nil {
+	if err := CheckName(name); err != nil {
 		return t, err
 	}
 	if a.Status().repository(name) != nil {
