@@ -75,7 +75,7 @@ jobs:
   gui:
     name: Window (Linux)
     runs-on: ubuntu-latest
-    container: debian:12
+    container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
     timeout-minutes: 45
     env:
       GOFLAGS: -buildvcs=false # the checkout belongs to another user
@@ -127,14 +127,23 @@ jobs:
           if-no-files-found: error
 
   try-gui:
-    name: Window (${{ matrix.image }})
+    name: Window (${{ matrix.system }})
     needs: [linux, gui]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        image: ["debian:12", "debian:13", "ubuntu:24.04", "fedora:latest"]
+        # The digests are from 2026-12-25.
+        include:
+          - system: debian:12
+            digest: sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+          - system: debian:13
+            digest: sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+          - system: ubuntu:24.04
+            digest: sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+          - system: fedora:45
+            digest: sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,7 +158,7 @@ jobs:
           docker run --rm --volume "$PWD:/kauri:ro" "$IMAGE" \
             /kauri/packaging/test-install-gui.sh /kauri/dist
         env:
-          IMAGE: ${{ matrix.image }}
+          IMAGE: ${{ matrix.system }}@${{ matrix.digest }}
 
   # A container has no polkit that works, so this runs on the runner itself.
   polkit:
