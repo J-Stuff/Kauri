@@ -69,6 +69,9 @@ func TestClientRefusesAnImpostor(t *testing.T) {
 	if _, err := GetStatus.Call(context.Background(), NewClient(address), None{}); err == nil || !strings.Contains(err.Error(), "belongs to") {
 		t.Errorf("got %v, want an error about the pipe's owner", err)
 	}
+	// The client may have hung up before go-winio saw it, which then waits for the
+	// next one. Had it sent anything, it would have waited until that was read.
+	l.Close()
 	if n := <-read; n != 0 {
 		t.Errorf("the client sent %d bytes", n)
 	}
