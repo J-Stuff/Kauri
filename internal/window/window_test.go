@@ -194,7 +194,9 @@ func TestExplain(t *testing.T) {
 		"something else":   {situation{err: errors.New("odd")}, "systemctl restart kauri", "group"},
 		"Windows":          {situation{err: api.ErrNoService, noGroup: true, os: "windows"}, `" /add`, "sudo"},
 		"Windows, stopped": {situation{err: api.ErrNoService, stopped: true, os: "windows"}, "net start kauri", "sudo"},
-		"odd name":         {situation{err: denied, user: `AD\jo's`}, `'AD\jo'\''s'`, ""},
+		// Whoever isn't in the group may not hear about it any other way.
+		"stopped, not a member": {situation{err: denied, stopped: true}, "systemctl start kauri", "usermod"},
+		"odd name":              {situation{err: denied, user: `AD\jo's`}, `'AD\jo'\''s'`, ""},
 	} {
 		if test.s.user == "" {
 			test.s.user = "jo"

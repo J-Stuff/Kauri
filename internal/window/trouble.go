@@ -51,7 +51,7 @@ func (s situation) explain() Trouble {
 	denied := errors.Is(s.err, fs.ErrPermission)
 	restart := pick("sudo systemctl restart kauri", "net stop kauri\nnet start kauri")
 	switch {
-	case s.stopped && !denied:
+	case s.stopped:
 		return Trouble{
 			Why:      "The Kauri service isn't running, so no backups are being made. To start it:",
 			Commands: pick("sudo systemctl start kauri", "net start kauri"),
