@@ -16,6 +16,7 @@ import (
 type Kit struct {
 	Text         string `json:"text"` // has the recovery key in it
 	ConfirmGroup int    `json:"confirmGroup"`
+	Warning      string `json:"warning,omitempty"` // about a new repository
 }
 
 // RecoveryKit returns a repository's recovery kit.
@@ -58,7 +59,26 @@ share. You need it too, or another login that can read the share.
 
 TO RESTORE WITH KAURI
 
-Install Kauri, connect to the repository with this key, then restore.
+Install Kauri on any computer. The commands need administrator rights: use sudo,
+or a prompt opened with "Run as administrator".
+
+1. List the backups. KIT-FILE is this page, saved as a text file.
+
+   kauri restore --kit KIT-FILE{{.Extra}}
+
+2. Restore one of them to a new folder.
+
+   kauri restore --kit KIT-FILE{{.Extra}} BACKUP-ID FOLDER
+{{if not .S3}}
+If the backups are in another place now, add this to both: --path FOLDER
+{{- if .SMBUser}}
+On Linux, mount the share first, add --path with its folder there, and leave out
+--smb-user.
+{{- end}}
+{{- else if .HasCA}}
+{{.CAFile}} must hold the certificate of your storage server's own authority.
+{{- end}}
+If this page is only on paper, use "kauri repo connect" and type the key.
 
 
 TO RESTORE WITHOUT KAURI
@@ -103,11 +123,15 @@ func kitText(r Repository, sec secrets) string {
 			connect += " --root-ca-pem-path=" + caFile
 		}
 	}
-	login := ""
+	login, extra := "", ""
+	if t.RootCA != "" {
+		extra = " --s3-ca " + caFile
+	}
 	if sec.SMBUser != "" {
 		// Only the share, such as \\nas\backup: the first four parts of the path.
 		parts := strings.SplitN(r.Target.Path, `\`, 5)
 		share := strings.Join(parts[:min(4, len(parts))], `\`)
+		extra = " --smb-user " + quote(sec.SMBUser)
 		login = "net use " + quote(share) + " * /user:" + quote(sec.SMBUser)
 	}
 	var b strings.Builder
@@ -118,7 +142,7 @@ func kitText(r Repository, sec secrets) string {
 		"Endpoint": t.Endpoint, "Bucket": t.Bucket, "Prefix": t.Prefix,
 		"SMBUser": sec.SMBUser, "Login": login,
 		"HasCA": t.RootCA != "", "CAFile": caFile,
-		"Connect": connect, "Kopia": repo.KopiaVersion,
+		"Extra": extra, "Connect": connect, "Kopia": repo.KopiaVersion,
 	})
 	if err != nil {
 		panic(err) // the template is fixed, and a Builder can't fail

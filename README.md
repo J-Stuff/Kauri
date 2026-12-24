@@ -15,19 +15,31 @@ it safely, and lists what hasn't been tested.
 
 What works today is a background service and a command line that controls it.
 They back up folders to a local folder, a file share or S3-compatible storage, on
-a schedule if you like, delete old backups by the rules you set, and restore. S3
-has only been tested with one server, VersityGW.
+a schedule if you like, leave out files you name, delete old backups by the rules
+you set, and restore. S3 has only been tested with one server, VersityGW.
 
 Known limitations:
 
 - Kauri can only log in to a file share on Windows. On Linux, mount the share and
   use its folder.
+- Kauri recognizes a USB disk under another drive letter or mount point, and skips
+  a job until its disk is back. On Linux the disk has to be mounted; Kauri doesn't
+  mount it. Disks in a ZFS pool aren't recognized, only their folder is.
+- Kauri reads files from a snapshot of the disk where it can, so that programs can
+  keep using them during a backup: with the Volume Shadow Copy Service on Windows,
+  and on Linux with Btrfs, ZFS, or LVM that has free space. Many Linux systems use
+  ext4 without LVM, which has no snapshots. There, and on network folders, Kauri
+  reads the files as they are, so one that changes at that moment may be saved
+  half-changed. `kauri backup` says which of the two happened. Folders on other
+  disks inside the one you back up are read as they are on Linux, and listed.
 - Windows allows one login for each file server, so Kauri can't use two different
   users on the same server at once.
-- A restored folder gets the modified time of the newest file inside it, not its
-  own. File times are restored exactly.
-- If a computer's name changes, its older backups are no longer deleted by the
-  job's rules.
+- The `kopia` tool gives a restored folder the modified time of the newest file
+  inside it. Kauri restores the folder's own time.
+- Each computer that shares a repository needs its own name. Kauri remembers the
+  name a computer had when it got its first repository. If you copy a computer
+  after that, both use that name, and a job's rules for deleting old backups count
+  the backups of both as one.
 - On Linux, Kauri refuses to back up `/` as a whole, because `/proc` and `/sys`
   are in it. List the folders you need instead, such as `/home` and `/etc`.
 - If a mounted network folder on Linux stops answering, a backup can wait for it
@@ -60,10 +72,40 @@ On Windows, a file share works too. Kauri asks for the password:
 kauri repo create nas --path \\nas\backup\kauri --smb-user NAS\me --kit recovery-kit.txt
 ```
 
+A job can leave files out, with patterns like those in a `.gitignore` file:
+
+```sh
+sudo ./kauri job set docs --repo disk --source ~/Documents \
+    --exclude "*.tmp" --exclude "node_modules/"
+```
+
+A folder that is left out is left out as a whole. To keep one file in it, leave out
+what it holds instead: `--exclude "/cache/*" --exclude "!/cache/keep.txt"`.
+
 The target folder must exist and be empty. The recovery kit holds the only key
 to your backups, and the commands to restore them without Kauri. Kauri won't use
 a repository until you have typed part of the key back from your saved copy.
 `kauri help` lists every command.
+
+If a computer is lost, its kit is enough to restore on another one, without
+setting anything up there. The first command lists the backups:
+
+```sh
+sudo ./kauri restore --kit recovery-kit.txt
+sudo ./kauri restore --kit recovery-kit.txt BACKUP-ID ~/restored
+```
+
+Add `--path FOLDER` if the backup disk has another drive letter or mount point.
+This never changes anything on the backup disk.
+
+To let people who aren't administrators see how the jobs are doing and start
+them, make a group on the computer itself, `kauri` on Linux or `Kauri Operators`
+on Windows, add them to it, and restart the service. There is no command for it
+yet: it's meant for the GUI. Any program they run can do the same, including
+malware, so they can only start jobs whose rules keep good backups for about a
+week no matter how often a job runs, such as `--keep-daily 7`. They can still
+fill up the backup disk sooner. They can't restore, change settings or see the
+names of folders.
 
 A desktop GUI is planned.
 
@@ -85,6 +127,8 @@ Some tests are skipped unless you turn them on with an environment variable:
 | `KAURI_STOCK_KOPIA` | Absolute path to an [official Kopia v0.23.1](https://github.com/kopia/kopia/releases/tag/v0.23.1) binary. Runs the tests that restore a Kauri backup with it. |
 | `KAURI_TEST_VERSITYGW` | Absolute path to a [VersityGW v1.12.0](https://github.com/versity/versitygw/releases/tag/v1.12.0) binary. Runs the S3 tests, which start it as a local S3 server. |
 | `KAURI_TEST_SMALL_DISK` | A folder on an otherwise empty disk of about 100 MB. Runs the test that fills it up. |
+| `KAURI_TEST_MOVABLE_DISK` | A formatted disk that isn't mounted: a device on Linux, or a `\\?\Volume{GUID}\` name on Windows. The test mounts it in two places, which needs `sudo` without a password, or an administrator. |
+| `KAURI_TEST_SNAPSHOTS` | Folders on disks that can make snapshots, such as `btrfs=/mnt/a:lvm=/mnt/b:zfs=/mnt/c`. The test makes and deletes files and snapshots there. Linux only, and needs root. |
 | `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests, one of which installs a temporary Windows service. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the tests that log in to it, two of them from a Windows service. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_MOUNTED_SHARE` | A folder that a file share is mounted on. Runs the test that backs up to it. |

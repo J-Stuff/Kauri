@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/j-stuff/kauri/internal/repo"
+	"github.com/j-stuff/kauri/internal/volume"
 )
 
 func newAgent(t *testing.T, dir string) *Agent {
@@ -24,6 +25,8 @@ func newAgent(t *testing.T, dir string) *Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Real ones are slow, and only possible on some computers.
+	a.takeSnapshot = func(context.Context, string) (*volume.Snapshot, error) { return nil, volume.ErrNoSnapshots }
 	return a
 }
 
@@ -230,6 +233,9 @@ func TestSetJobRefuses(t *testing.T) {
 		"around, by a link":     {Name: "j", Repository: "disk", Sources: []string{link}},
 		"inside the repository": {Name: "j", Repository: "disk", Sources: []string{inside}},
 		"same source twice":     {Name: "j", Repository: "disk", Sources: []string{ok, ok + string(filepath.Separator)}},
+		"unreadable exclude":    {Name: "j", Repository: "disk", Sources: []string{ok}, Exclude: []string{"*.tmp", "[ab"}},
+		"exclude by full path":  {Name: "j", Repository: "disk", Sources: []string{ok}, Exclude: []string{filepath.ToSlash(ok) + "/cache"}},
+		"exclude the source":    {Name: "j", Repository: "disk", Sources: []string{ok}, Exclude: []string{filepath.ToSlash(ok)}},
 	} {
 		if name == "around, by a link" {
 			if _, err := os.Lstat(link); err != nil {
@@ -311,6 +317,47 @@ func TestSecretsStayOutOfStateAndStatus(t *testing.T) {
 			if err != nil || info.Mode().Perm() != 0o600 {
 				t.Errorf("%s: mode %v, %v, want 0600", f, info.Mode(), err)
 			}
+		}
+	}
+}
+
+// Backups are filed under the computer's name. If that changed with the
+// computer's, the job's rules would no longer reach the older ones.
+func TestComputerKeepsItsFirstName(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	a := newAgent(t, dir)
+	if a.state.Computer != "" {
+		t.Error("the name was fixed before there was a repository, so copies of this computer would share it")
+	}
+	addRepository(t, a, "disk")
+	r := *a.Status().repository("disk")
+	if got := newAgent(t, dir).config(r, secrets{}, "backup").Computer; got != host {
+		t.Errorf("after a restart, Computer = %q, want %q", got, host)
+	}
+
+	for name, tc := range map[string]struct{ saved, want string }{
+		"renamed since":          {"name-from-before", "name-from-before"},
+		"saved by v0.1.0-beta.1": {"", host},
+	} {
+		if err := a.update(func(s *state) error { s.Computer = "placeholder"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "state.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, strings.Replace(string(data), "placeholder", tc.saved, 1))
+		b := newAgent(t, dir)
+		if got := b.config(r, secrets{}, "backup").Computer; got != tc.want {
+			t.Errorf("%s: Computer = %q, want %q", name, got, tc.want)
+		}
+		if saved, err := loadState(dir); err != nil || saved.Computer != tc.want {
+			t.Errorf("%s: state.json has %q, %v, want %q", name, saved.Computer, err, tc.want)
 		}
 	}
 }
@@ -479,7 +526,10 @@ func TestRestoreDuringBackup(t *testing.T) {
 		t.Error(err)
 	}
 	if a.config(r, sec, "backup").StateDir == a.config(r, sec, "restore").StateDir {
-		t.Error("backups and restores share a cache folder")
+		t.Error("backups and restores share a folder")
+	}
+	if a.config(r, sec, "backup").ReadOnly || !a.config(r, sec, "restore").ReadOnly {
+		t.Error("only a restore opens the repository read-only")
 	}
 }
 

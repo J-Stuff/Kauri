@@ -31,7 +31,7 @@ func Listen(address string) (net.Listener, error) {
 }
 
 func dial(ctx context.Context, address string) (net.Conn, error) {
-	conn, err := winio.DialPipeContext(ctx, address)
+	conn, err := winio.DialPipeAccess(ctx, address, connectAccess)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNoService
 	}

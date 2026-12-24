@@ -13,6 +13,8 @@ in beta. See [README.md](README.md) for status and
 - `internal/repo`: the repository layer. The only package that imports Kopia.
 - `internal/recoverykey`: the recovery key format.
 - `internal/smb`: logging in to Windows file shares. Windows only.
+- `internal/volume`: finding a disk again after its drive letter or mount point
+  changed, and snapshots: of Linux file systems, and shadow copies on Windows.
 - `packaging`: builds and tests the installers. `test-install.sh` changes the
   computer it runs on: use it only in CI or a throwaway machine.
 
@@ -35,7 +37,8 @@ Set `KAURI_STOCK_KOPIA` to the absolute path of an official Kopia v0.23.1 binary
 to run the tests that restore with it, and `KAURI_TEST_VERSITYGW` to that of
 VersityGW v1.12.0 to run the S3 tests. Set `KAURI_TEST_VSS=1` in an administrator
 prompt on Windows to run the `TestVSS` tests and `TestInstalledWindowsService`.
-`TestFullDisk` needs a small disk and the `internal/smb` test a file share; see
+`TestFullDisk` needs a small disk, `TestRealSnapshots` root and disks that have
+snapshots, and the `internal/smb` test a file share; see
 [README.md](README.md#build-and-test). Without these the tests skip, and a
 skipped test proves nothing: say so when you report results.
 

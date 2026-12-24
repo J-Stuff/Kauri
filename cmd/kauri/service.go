@@ -50,6 +50,20 @@ func serve(ctx context.Context, dir, address string, ready func()) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Backups matter more than this, so the service runs without it if need be.
+	members, err := api.ListenMembers(address)
+	switch {
+	case err == nil:
+		go func() {
+			if err := api.ServeMembers(ctx, members, a); err != nil {
+				slog.Warn("people who aren't administrators can't reach the service", "error", err)
+			}
+		}()
+	case errors.Is(err, api.ErrNoGroup):
+		slog.Info("only administrators can reach the service", "reason", err)
+	default:
+		slog.Warn("people who aren't administrators can't reach the service", "error", err)
+	}
 	jobs := make(chan struct{})
 	go func() {
 		defer close(jobs)

@@ -11,7 +11,7 @@ import (
 	"sync"
 )
 
-var errNotAShare = errors.New(`a user name and password for a file share only work on Windows, with a path such as \\nas\backup\kauri; elsewhere, mount the share and use its folder`)
+var errNotAShare = errors.New(`a user name and password for a file share only work on Windows, with a path such as \\nas\backup\kauri; elsewhere, mount the share, use its folder and leave out the user name`)
 
 // logins keeps track of the file shares this process is logged in to. The
 // system has one login for each share, which a backup and a restore may both be

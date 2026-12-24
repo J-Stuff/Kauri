@@ -14,6 +14,8 @@ import (
 
 func defaultStateDir() (string, error) { return "/var/lib/kauri", nil }
 
+func isAdmin() bool { return os.Geteuid() == 0 }
+
 // runService runs until systemd, or Ctrl+C, asks it to stop. The log goes to
 // standard error, where systemd picks it up.
 func runService(serve func(ctx context.Context, ready func()) error) error {

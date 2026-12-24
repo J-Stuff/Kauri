@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/j-stuff/kauri/internal/recoverykey"
 	"github.com/j-stuff/kauri/internal/repo"
+	"github.com/j-stuff/kauri/internal/volume"
 )
 
 // Errors callers can test for with errors.Is.
@@ -61,6 +61,10 @@ type Repository struct {
 	ID     string `json:"id"`
 	Target Target `json:"target"`
 
+	// Place is where Target.Path is on its disk. Target.Path changes when the
+	// disk comes back somewhere else.
+	Place volume.Place `json:"place,omitzero"`
+
 	// ConfirmGroup is which group of the recovery key someone must type before
 	// the repository can be used, or 0 once they have.
 	ConfirmGroup int       `json:"confirmGroup,omitempty"`
@@ -72,10 +76,13 @@ type Job struct {
 	Name       string   `json:"name"`
 	Repository string   `json:"repository"`
 	Sources    []string `json:"sources"`
+	Exclude    []string `json:"exclude,omitempty"` // see repo.BackupOptions
 	Schedule   Schedule `json:"schedule"`
 
-	// RequireSnapshot reads from a filesystem snapshot, and fails without one.
+	// Backups read from a filesystem snapshot where the system can make one.
+	// RequireSnapshot fails without one, and NoSnapshot never makes one.
 	RequireSnapshot bool `json:"requireSnapshot,omitempty"`
+	NoSnapshot      bool `json:"noSnapshot,omitempty"`
 
 	// Keep says which backups of each folder to keep. The rest are deleted after
 	// a good backup. If it's all zero, every backup is kept.
@@ -94,6 +101,10 @@ type Run struct {
 	Error   string    `json:"error,omitempty"`
 	Results []Result  `json:"results"`
 
+	// Offline means that the job was skipped, because the repository's disk isn't
+	// connected. It runs when the disk is back.
+	Offline bool `json:"offline,omitempty"`
+
 	// Warning says what went wrong after the backups were made, such as deleting
 	// old ones.
 	Warning string `json:"warning,omitempty"`
@@ -109,6 +120,16 @@ type Result struct {
 	ProblemCount int            `json:"problemCount,omitempty"`
 	Problems     []repo.Problem `json:"problems,omitempty"`
 	Error        string         `json:"error,omitempty"`
+
+	// Snapshot is the kind of snapshot the files came from: btrfs, lvm, zfs or
+	// vss. If it's empty, they were read while programs could change them.
+	Snapshot string `json:"snapshot,omitempty"`
+	// Live lists folders that weren't in the snapshot and were read as they are.
+	Live []string `json:"live,omitempty"`
+	// NoSnapshot says why this computer can't make one of the folder.
+	NoSnapshot string `json:"noSnapshot,omitempty"`
+	// Warning says what went wrong with a snapshot.
+	Warning string `json:"warning,omitempty"`
 }
 
 // Status is everything the agent knows, without secrets.
@@ -128,12 +149,19 @@ type Agent struct {
 	// hours for a backup to finish before getting a file back.
 	backing, restoring turn
 
-	logins logins
+	logins  logins
+	volumes volumes
+
+	takeSnapshot   func(ctx context.Context, folder string) (*volume.Snapshot, error)
+	cleanSnapshots func(context.Context) error
 
 	mu      sync.Mutex // guards what follows, and state.json
 	state   state
 	running string
 	since   time.Time // when running started
+	asked   []string  // jobs from AskToRun that haven't finished
+
+	wake chan struct{} // tells Run that asked has something new
 }
 
 // New loads an agent from its state folder, which must exist.
@@ -142,16 +170,29 @@ func New(dir string) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Agent{
+	a := &Agent{
 		dir: dir,
 		// Rounding drops the monotonic clock, which stops while a computer
 		// sleeps and would delay jobs by that long.
 		now:       func() time.Time { return time.Now().Round(0) },
 		backing:   make(turn, 1),
 		restoring: make(turn, 1),
+		wake:      make(chan struct{}, 1),
 		logins:    newLogins(),
+		volumes:   volumes{volume.Identify, volume.Place.Find, volume.OnSystemVolume},
 		state:     s,
-	}, nil
+	}
+	snapshots := filepath.Join(dir, "snapshots")
+	a.cleanSnapshots = func(ctx context.Context) error { return volume.CleanSnapshots(ctx, snapshots) }
+	a.takeSnapshot = func(ctx context.Context, folder string) (*volume.Snapshot, error) {
+		return volume.TakeSnapshot(ctx, snapshots, folder)
+	}
+	if s.Computer == "" && len(s.Repositories) > 0 { // from v0.1.0-beta.1
+		if err := a.update(func(*state) error { return nil }); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
 }
 
 // Status returns a copy of the current state.
@@ -194,7 +235,11 @@ func (a *Agent) CreateRepository(ctx context.Context, name string, target Target
 	if err != nil {
 		return Kit{}, err
 	}
-	return a.RecoveryKit(name)
+	kit, err := a.RecoveryKit(name)
+	if target.Path != "" && a.volumes.onSystem(target.Path) {
+		kit.Warning = fmt.Sprintf("%s is on the same disk as the system. If you meant another disk, it isn't mounted there. Backups on the system's own disk are lost along with it.", target.Path)
+	}
+	return kit, err
 }
 
 // ConfirmRepository checks one typed group of the recovery key, the one that
@@ -280,6 +325,7 @@ func (a *Agent) addRepository(r Repository, sec secrets, prepare func() (id stri
 	if r.ID, err = prepare(); err != nil {
 		return err
 	}
+	r.Place = a.identify(r)
 	return a.update(func(s *state) error {
 		for _, other := range s.Repositories {
 			if other.ID == r.ID {
@@ -312,6 +358,23 @@ func (a *Agent) ForgetRepository(name string) error {
 	return deleteSecrets(a.dir, name)
 }
 
+// checkExclude also refuses a full path to something in a source. Patterns start
+// from the source, so it would leave nothing out.
+func checkExclude(patterns, sources []string) error {
+	if err := repo.CheckExclude(patterns); err != nil {
+		return err
+	}
+	for _, p := range patterns {
+		for _, s := range sources {
+			full := strings.TrimSuffix(filepath.ToSlash(s), "/") + "/"
+			if strings.HasPrefix(strings.TrimPrefix(p, "!")+"/", full) {
+				return fmt.Errorf("can't exclude %q: write it from %s on, such as /cache", p, s)
+			}
+		}
+	}
+	return nil
+}
+
 // SetJob adds a job, or replaces the one with the same name.
 func (a *Agent) SetJob(j Job) error {
 	if err := checkName(j.Name); err != nil {
@@ -335,6 +398,12 @@ func (a *Agent) SetJob(j Job) error {
 		if err := repo.CheckSource(s); err != nil {
 			return err
 		}
+	}
+	if err := checkExclude(j.Exclude, sources); err != nil {
+		return err
+	}
+	if j.RequireSnapshot && j.NoSnapshot {
+		return errors.New("a job can't both require snapshots and go without them")
 	}
 	if err := j.Keep.Check(); err != nil {
 		return err
@@ -411,6 +480,7 @@ func (a *Agent) runJob(ctx context.Context, name string, onlyDue bool) (Run, err
 	}
 	a.setRunning(name)
 	defer a.setRunning("")
+	a.removeLeftovers(ctx)
 
 	run := Run{Start: a.now()}
 	sources := job.Sources
@@ -434,7 +504,7 @@ func (a *Agent) runJob(ctx context.Context, name string, onlyDue bool) (Run, err
 		return run, ctx.Err()
 	}
 	if err != nil {
-		run.Error = err.Error()
+		run.Error, run.Offline = err.Error(), errors.Is(err, volume.ErrOffline)
 	}
 	saveErr := a.update(func(s *state) error {
 		if j := s.job(name); j != nil {
@@ -468,6 +538,9 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		return err
 	}
 	defer logout()
+	if r, err = a.locate(ctx, r); err != nil {
+		return err
+	}
 	// Links and mounts may have changed since the job was saved.
 	if err := checkOverlap(sources, r.Target); err != nil {
 		return err
@@ -478,11 +551,8 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 	}
 	var errs, warnings []error
 	for _, source := range sources {
-		b, err := opened.Backup(ctx, source, repo.BackupOptions{RequireSnapshot: job.RequireSnapshot})
-		res := Result{
-			Source: source, Start: run.Start, BackupID: b.ID, Files: b.Files, Bytes: b.Bytes,
-			ProblemCount: b.ProblemCount, Problems: b.Problems,
-		}
+		res, err := a.backUpFolder(ctx, opened, job, source)
+		res.Source, res.Start = source, run.Start
 		if err != nil {
 			res.Error = err.Error()
 			errs = append(errs, err)
@@ -490,7 +560,7 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		run.Results = append(run.Results, res)
 		// An empty folder may be a disk that isn't mounted. Its old backups could
 		// be the only copy left.
-		if err == nil && b.Files > 0 && job.Keep != (repo.Retention{}) {
+		if err == nil && res.Files > 0 && job.Keep != (repo.Retention{}) {
 			if _, err := opened.Prune(ctx, source, job.Keep); err != nil {
 				warnings = append(warnings, err)
 			}
@@ -544,6 +614,9 @@ func (a *Agent) read(ctx context.Context, repository string, use func(*repo.Repo
 		return err
 	}
 	defer logout()
+	if r, err = a.locate(ctx, r); err != nil {
+		return err
+	}
 	opened, err := a.open(ctx, r, sec, "restore")
 	if err != nil {
 		return err
@@ -555,12 +628,30 @@ func (a *Agent) read(ctx context.Context, repository string, use func(*repo.Repo
 func (a *Agent) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	if a.backing.take(ctx) == nil {
+		a.removeLeftovers(ctx)
+		a.backing.release()
+	}
 	for ctx.Err() == nil {
+		// One at a time, so that people who keep asking can't hold up the schedule.
+		more := a.runAsked(ctx)
 		a.runDue(ctx)
+		if more {
+			continue
+		}
 		select {
 		case <-tick.C:
+		case <-a.wake:
 		case <-ctx.Done():
 		}
+	}
+}
+
+// removeLeftovers removes the snapshots of earlier backups. Take the turn for
+// backups first, or it removes the one that a backup is using.
+func (a *Agent) removeLeftovers(ctx context.Context) {
+	if err := a.cleanSnapshots(ctx); err != nil {
+		slog.Warn("a snapshot from an earlier backup is still there", "error", err)
 	}
 }
 
@@ -572,6 +663,9 @@ func (a *Agent) runDue(ctx context.Context) {
 			// The last run may have left some folders out because their backup
 			// was recent. The oldest one says when the job is due.
 			last, failed = j.LastSuccess, j.Last.Error != ""
+			if j.Last.Offline {
+				failed = false // it's as due as it was
+			}
 			if failed {
 				last = j.Last.Start
 			}
@@ -579,11 +673,10 @@ func (a *Agent) runDue(ctx context.Context) {
 		if ctx.Err() != nil || !j.Schedule.due(j.Created, last, failed, a.now()) {
 			continue
 		}
-		if run, err := a.runJob(ctx, j.Name, true); err != nil {
-			slog.Error("job failed", "job", j.Name, "error", err)
-		} else {
-			slog.Info("job finished", "job", j.Name, "took", run.End.Sub(run.Start), "warning", run.Warning)
+		if j.Last != nil && j.Last.Offline && !a.online(ctx, j.Repository) {
+			continue // the last run already says so
 		}
+		a.runAndLog(ctx, j.Name, true)
 	}
 }
 
@@ -611,19 +704,33 @@ func (a *Agent) open(ctx context.Context, r Repository, sec secrets, use string)
 	if err != nil {
 		return nil, fmt.Errorf("the stored key of repository %q: %w", r.Name, err)
 	}
-	return repo.Open(ctx, a.config(r, sec, use), r.ID, key)
+	opened, err := repo.Open(ctx, a.config(r, sec, use), r.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	a.remember(r)
+	return opened, nil
 }
 
-// config gives backups and restores their own cache, because both can have the
+// config gives backups and restores their own folder, because both can have the
 // repository open at the same time.
 func (a *Agent) config(r Repository, sec secrets, use string) repo.Config {
-	cfg := repo.Config{Path: r.Target.Path, StateDir: filepath.Join(a.dir, "cache", use)}
-	if t := r.Target.S3; t != nil {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cfg := repoConfig(r.Target, sec.Credentials, filepath.Join(a.dir, "cache", use))
+	cfg.Computer = a.state.Computer
+	cfg.ReadOnly = use == "restore"
+	return cfg
+}
+
+func repoConfig(target Target, cred Credentials, stateDir string) repo.Config {
+	cfg := repo.Config{Path: target.Path, StateDir: stateDir}
+	if t := target.S3; t != nil {
 		cfg.S3 = &repo.S3{
 			Endpoint: t.Endpoint, Bucket: t.Bucket, Prefix: t.Prefix, Region: t.Region,
 			RootCA:    []byte(t.RootCA),
-			AccessKey: repo.NewSecret(sec.S3AccessKey),
-			SecretKey: repo.NewSecret(sec.S3SecretKey),
+			AccessKey: repo.NewSecret(cred.S3AccessKey),
+			SecretKey: repo.NewSecret(cred.S3SecretKey),
 		}
 	}
 	return cfg
@@ -677,33 +784,11 @@ func checkOverlap(sources []string, t Target) error {
 		return nil
 	}
 	for _, s := range sources {
-		if contains(s, t.Path) || contains(t.Path, s) {
+		if repo.Contains(s, t.Path) || repo.Contains(t.Path, s) {
 			return fmt.Errorf("%s and the repository at %s are inside each other", s, t.Path)
 		}
 	}
 	return nil
-}
-
-// contains reports whether path is folder or is somewhere inside it. It asks
-// the system about each parent, so links and letter case don't fool it.
-func contains(folder, path string) bool {
-	want, err := os.Stat(folder)
-	if err != nil {
-		return false // a missing folder has nothing in it
-	}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
-	for {
-		if info, err := os.Stat(path); err == nil && os.SameFile(want, info) {
-			return true
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return false
-		}
-		path = parent
-	}
 }
 
 // turn lets one caller through at a time.

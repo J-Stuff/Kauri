@@ -114,6 +114,39 @@ func TestRecoveryKitForS3(t *testing.T) {
 	}
 }
 
+// The commands ask for a login or a certificate only where one is needed.
+func TestKitSaysWhatElseIsNeeded(t *testing.T) {
+	kit := func(target Target, user string) string {
+		return kitText(Repository{Name: "disk", ID: "abc123", Target: target},
+			secrets{RecoveryKey: "H7KM-2QXV-9RTW-ZP4N-S8JY-G3VK-M6WT-JJTJ", Credentials: Credentials{SMBUser: user}})
+	}
+	share := Target{Path: `\\nas\backup`}
+	for name, test := range map[string]struct {
+		text         string
+		smb, ca, any bool
+	}{
+		"a folder":              {kit(Target{Path: "/mnt/disk"}, ""), false, false, false},
+		"a share":               {kit(share, "me"), true, false, true},
+		"a share, no login":     {kit(share, ""), false, false, false},
+		"S3":                    {kit(Target{S3: &S3Target{Endpoint: "e", Bucket: "b"}}, ""), false, false, false},
+		"S3, its own authority": {kit(Target{S3: &S3Target{Endpoint: "e", Bucket: "b", RootCA: "PEM"}}, ""), false, true, true},
+	} {
+		if n := strings.Count(test.text, "KIT-FILE --smb-user me"); n != 0 != test.smb || n == 1 {
+			t.Errorf("%s: %d commands with --smb-user", name, n)
+		}
+		if n := strings.Count(test.text, "KIT-FILE --s3-ca ca.pem"); n != 0 != test.ca || n == 1 {
+			t.Errorf("%s: %d commands with --s3-ca", name, n)
+		}
+		if plain := strings.Contains(test.text, "KIT-FILE\n"); plain == test.any {
+			t.Errorf("%s: a command without extras: %v", name, plain)
+		}
+		// Only Windows can log in to a share.
+		if strings.Contains(test.text, "On Linux") != test.smb {
+			t.Errorf("%s: wrong advice for Linux:\n%s", name, test.text)
+		}
+	}
+}
+
 func TestQuote(t *testing.T) {
 	for _, tc := range []struct {
 		windows  bool

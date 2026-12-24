@@ -13,10 +13,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/j-stuff/kauri/internal/agent"
 )
 
 func build(t *testing.T) string {
@@ -170,6 +173,86 @@ func write(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExclude(t *testing.T) {
+	c := startService(t)
+	c.repository("disk")
+	docs := filepath.Join(c.dir, "docs")
+	if err := os.MkdirAll(filepath.Join(docs, "cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"keep.txt", "a.tmp", "cache/b.txt"} {
+		write(t, filepath.Join(docs, filepath.FromSlash(name)), "x")
+	}
+	setJob := []string{"job", "set", "docs", "--repo", "disk", "--source", "docs"}
+	c.mustFail("exclude", "", append(setJob, "--exclude", "[ab")...)
+	out := c.must("", append(setJob, "--exclude", "*.tmp", "--exclude", "/cache/")...)
+	if !strings.Contains(out, "*.tmp") || !strings.Contains(out, "/cache/") {
+		t.Errorf("job set doesn't say what is left out:\n%s", out)
+	}
+	if out := c.must("", "status"); !strings.Contains(out, "*.tmp") || !strings.Contains(out, "/cache/") {
+		t.Errorf("status doesn't say what is left out:\n%s", out)
+	}
+	c.must("", "backup", "docs")
+	id := idPattern.FindString(c.must("", "backups", "disk"))
+	c.must("", "restore", "disk", id, "restored")
+	entries, err := os.ReadDir(filepath.Join(c.dir, "restored"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "keep.txt" {
+		t.Errorf("restored %v, %v; want only keep.txt", entries, err)
+	}
+}
+
+func TestSnapshotOptions(t *testing.T) {
+	c := startService(t)
+	c.repository("disk")
+	if err := os.Mkdir(filepath.Join(c.dir, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(c.dir, "docs", "f.txt"), "x")
+	setJob := []string{"job", "set", "docs", "--repo", "disk", "--source", "docs"}
+	c.mustFail("can't both", "", append(setJob, "--require-snapshot", "--no-snapshot")...)
+
+	// Whether this computer can make one or not, the user must be told.
+	c.must("", setJob...)
+	if out := c.must("", "backup", "docs"); !strings.Contains(out, "snapshot") {
+		t.Errorf("backup doesn't say whether it used a snapshot:\n%s", out)
+	}
+	// The user chose this, so there is nothing to tell.
+	c.must("", append(setJob, "--no-snapshot")...)
+	if out := c.must("", "backup", "docs"); strings.Contains(out, "snapshot") {
+		t.Errorf("backup without a snapshot printed:\n%s", out)
+	}
+}
+
+func TestSnapshotNotes(t *testing.T) {
+	for _, tc := range []struct {
+		result agent.Result
+		want   []string
+	}{
+		{agent.Result{}, nil},
+		{agent.Result{Snapshot: "btrfs"}, []string{"Read from a snapshot (btrfs)."}},
+		{
+			agent.Result{Snapshot: "lvm", Live: []string{"/home/a", "/home/\x1bb"}},
+			[]string{
+				"Read from a snapshot (lvm), except these folders, which were read while in use:",
+				"  /home/a", `  "/home/\x1bb"`,
+			},
+		},
+		{agent.Result{NoSnapshot: "no snapshots here"}, []string{"Read while in use: no snapshots here"}},
+	} {
+		if got := snapshotNotes(tc.result); !slices.Equal(got, tc.want) {
+			t.Errorf("%+v gives\n%q, want\n%q", tc.result, got, tc.want)
+		}
+	}
+	failed := agent.Run{Results: []agent.Result{{Warning: "no room"}}}
+	if got := outcome(failed); got != "ok, but there was a problem with a snapshot" {
+		t.Errorf("a failed snapshot shows as %q", got)
+	}
+	failed.Results[0].ProblemCount = 2
+	if got := outcome(failed); got != "ok, but 2 files or folders were left out; there was a problem with a snapshot" {
+		t.Errorf("a failed snapshot with files left out shows as %q", got)
 	}
 }
 

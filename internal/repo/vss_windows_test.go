@@ -5,12 +5,14 @@ package repo_test
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/j-stuff/kauri/internal/repo"
+	"github.com/j-stuff/kauri/internal/volume"
 	"golang.org/x/sys/windows"
 )
 
@@ -48,8 +50,16 @@ func TestVSSBacksUpFileLockedByAnotherProgram(t *testing.T) {
 		t.Errorf("live backup = %+v, want one problem and no files", live)
 	}
 
-	b, err := r.Backup(ctx, src, repo.BackupOptions{RequireSnapshot: true})
+	real, err := filepath.EvalSymlinks(src)
 	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := volume.TakeSnapshot(ctx, t.TempDir(), real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.Backup(ctx, src, repo.BackupOptions{Snapshot: snap, RequireSnapshot: true})
+	if err := errors.Join(err, snap.Release()); err != nil {
 		t.Fatal(err)
 	}
 	if b.ProblemCount != 0 || b.Source != src {

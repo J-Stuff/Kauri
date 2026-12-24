@@ -17,7 +17,12 @@ const stateVersion = 1
 
 // state is what state.json holds. It has no secrets in it.
 type state struct {
-	Version      int          `json:"version"`
+	Version int `json:"version"`
+
+	// Computer is this computer's name when it got its first repository. Backups
+	// are filed under it, also after the computer is renamed.
+	Computer string `json:"computer,omitempty"`
+
 	Repositories []Repository `json:"repositories"`
 	Jobs         []Job        `json:"jobs"`
 }
@@ -72,11 +77,18 @@ func (a *Agent) update(change func(*state) error) error {
 	defer a.mu.Unlock()
 	next := state{
 		Version:      stateVersion,
+		Computer:     a.state.Computer,
 		Repositories: slices.Clone(a.state.Repositories),
 		Jobs:         slices.Clone(a.state.Jobs),
 	}
 	if err := change(&next); err != nil {
 		return err
+	}
+	if next.Computer == "" && len(next.Repositories) > 0 {
+		var err error
+		if next.Computer, err = os.Hostname(); err != nil {
+			return err
+		}
 	}
 	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {

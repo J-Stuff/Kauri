@@ -53,9 +53,9 @@ Use an ID from the list, and a folder that doesn't exist yet:
 kauri restore test BACKUP-ID RESTORE-FOLDER
 ```
 
-Compare the restored files with the originals. Then follow **To restore without
-Kauri** in the recovery kit, if possible on another computer. That matters most:
-your backups must never depend on Kauri.
+Compare the restored files with the originals. Then follow the recovery kit, if
+possible on another computer: first **To restore with Kauri**, then **To restore
+without Kauri**. The second matters most: your backups must never depend on Kauri.
 
 ## 4. Try to break it
 
@@ -63,7 +63,13 @@ your backups must never depend on Kauri.
 - Unplug the disk, or turn off the file share, during a backup. The backup must
   fail, say why, and work again once the disk is back. A failed job runs again
   within the hour, but only for the folders that failed.
+- With backups on a USB disk, unplug it between backups. `kauri status` must say
+  that the job was skipped, not that it worked. Plug it in again, with another
+  drive letter if you can: the job must run within a minute or two.
 - Restart the computer during a backup.
+- Look at what `kauri backup` says about a snapshot. If it read the files from one,
+  back up a folder while a program changes the files in it, such as a mail program
+  or a database, and restore it.
 - Leave it for a day, and check with `kauri status` that the schedule was kept.
 
 ## 5. Uninstall
@@ -88,8 +94,9 @@ service's log, after taking out anything private, such as names of folders:
   computer
 - Windows and Linux on ARM processors; there is an ARM package for Linux, but
   nobody has run it
-- backups of more than a few hundred megabytes, or that take more than a few
-  minutes
+- backups of more than a few hundred megabytes on Windows or Linux; 5 GB in
+  100,000 files was tried, but only on a Mac
+- backups that take more than a few minutes
 - files that OneDrive or another cloud service keeps only online
 - Linux distributions other than Ubuntu and Red Hat Enterprise Linux 9
 - Windows' own versions 10 and 11: the tests run on Windows Server

@@ -19,13 +19,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/j-stuff/kauri/internal/recoverykey"
+	"github.com/j-stuff/kauri/internal/volume"
 	"github.com/kopia/kopia/fs/localfs"
 	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/blob/filesystem"
+	"github.com/kopia/kopia/repo/blob/sharded"
 	"github.com/kopia/kopia/repo/content"
 	"github.com/kopia/kopia/repo/format"
 	"github.com/kopia/kopia/repo/manifest"
@@ -46,7 +49,8 @@ var (
 	ErrDestinationNotEmpty  = errors.New("restore destination already has files in it")
 	ErrUntrustedCertificate = errors.New("the storage server's certificate is not trusted")
 	ErrTargetNotResponding  = errors.New("the backup target stopped responding")
-	ErrSnapshotUnsupported  = errors.New("filesystem snapshots are not supported on this system")
+	ErrSnapshotUnsupported  = errors.New("filesystem snapshots are not available here")
+	ErrSnapshotFailed       = errors.New("the filesystem snapshot failed")
 )
 
 // KopiaVersion is the version of Kopia that writes the backups.
@@ -67,12 +71,23 @@ type Config struct {
 	// only by its owner. Windows has no such permission: there, the folder must
 	// itself be closed to other users.
 	StateDir string
+
+	// Computer is the name backups are filed under. Prune only looks at backups
+	// with the same name, so keep it when the computer is renamed. Empty means
+	// the host name.
+	Computer string
+
+	// ReadOnly makes everything that would change the repository fail. It's also
+	// what a restore needs to be fast: there is no cache then. The cache would
+	// store all file contents a second time, and wait for the disk after each.
+	ReadOnly bool
 }
 
 // Repo is an open repository. After ErrTargetNotResponding, or ErrTargetMissing
 // while it was in use, it has to be closed and opened again.
 type Repo struct {
 	rep   kopia.Repository
+	path  string // of its folder, or "" for S3
 	host  string
 	watch *watch
 }
@@ -89,6 +104,10 @@ type Backup struct {
 	// describes the first few of them.
 	ProblemCount int
 	Problems     []Problem
+
+	// Live lists the full paths of the folders that were read without the snapshot, because it
+	// doesn't have them. Only Backup sets it.
+	Live []string
 }
 
 // Problem is a file or folder that could not be backed up.
@@ -96,9 +115,17 @@ type Problem struct{ Path, Message string }
 
 // BackupOptions changes how a backup is made.
 type BackupOptions struct {
-	// RequireSnapshot reads from a filesystem snapshot (VSS on Windows) and
-	// fails the backup if one can't be made.
+	// RequireSnapshot fails the backup unless everything in it comes from a
+	// filesystem snapshot.
 	RequireSnapshot bool
+
+	// Snapshot is a snapshot of the source to read from. The caller releases it.
+	Snapshot *volume.Snapshot
+
+	// Exclude lists files and folders to leave out, as patterns in the format of
+	// a .gitignore file. They start from the source folder, and upper and lower
+	// case differ on every system. See CheckExclude.
+	Exclude []string
 }
 
 // RestoreOptions changes how a restore treats existing files.
@@ -154,7 +181,7 @@ func Open(ctx context.Context, cfg Config, id string, key recoverykey.Key) (*Rep
 	if found != id {
 		return nil, fmt.Errorf("%w: expected %q, found %q", ErrWrongRepository, id, found)
 	}
-	r := &Repo{watch: newWatch()}
+	r := &Repo{path: cfg.Path, watch: newWatch()}
 	r.watch.id = id
 	ctx = withWatch(ctx, r.watch)
 	err = r.watch.run(ctx, func(ctx context.Context) error {
@@ -177,9 +204,11 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	if isZero(key) {
 		return nil, "", ErrWrongKey
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		return nil, "", err
+	host := cfg.Computer
+	if host == "" {
+		if host, err = os.Hostname(); err != nil {
+			return nil, "", err
+		}
 	}
 	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
@@ -191,13 +220,23 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	if err := os.Remove(configFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, "", err
 	}
+	cache := content.CachingOptions{
+		CacheDirectory:         filepath.Join(stateDir, id+".cache"),
+		ContentCacheSizeBytes:  100 << 20,
+		MetadataCacheSizeBytes: 500 << 20,
+	}
+	if cfg.ReadOnly {
+		// An old cache only takes up space, so it's no reason not to restore.
+		if err := os.RemoveAll(cache.CacheDirectory); err != nil {
+			slog.Warn("an old cache couldn't be deleted", "error", err)
+		}
+		// A cache size of zero turns off all of Kopia's caches. It can't leave
+		// out only the one with file contents.
+		cache = content.CachingOptions{}
+	}
 	err = kopia.Connect(ctx, configFile, st, key.Reveal(), &kopia.ConnectOptions{
-		ClientOptions: kopia.ClientOptions{Hostname: host, Username: userName},
-		CachingOptions: content.CachingOptions{
-			CacheDirectory:         filepath.Join(stateDir, id+".cache"),
-			ContentCacheSizeBytes:  100 << 20,
-			MetadataCacheSizeBytes: 500 << 20,
-		},
+		ClientOptions:  kopia.ClientOptions{Hostname: host, Username: userName, ReadOnly: cfg.ReadOnly},
+		CachingOptions: cache,
 	})
 	if err != nil {
 		return nil, "", openError(err)
@@ -222,9 +261,11 @@ func (r *Repo) Close(ctx context.Context) error {
 // Backup backs up a folder. Files that can't be read don't stop the backup;
 // they are listed in the result's Problems.
 func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Backup, error) {
-	if opt.RequireSnapshot && runtime.GOOS != "windows" {
-		// Kopia ignores the setting on other systems instead of failing.
+	if opt.RequireSnapshot && opt.Snapshot == nil {
 		return Backup{}, ErrSnapshotUnsupported
+	}
+	if err := CheckExclude(opt.Exclude); err != nil {
+		return Backup{}, err
 	}
 	source, err := filepath.Abs(source)
 	if err != nil {
@@ -241,6 +282,14 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	if err != nil {
 		return Backup{}, err
 	}
+	live := new(liveFolders)
+	if opt.Snapshot != nil {
+		f, err := openFrozen(opt.Snapshot, dir.Name())
+		if err != nil {
+			return Backup{}, fmt.Errorf("%w: %w", ErrSnapshotFailed, err)
+		}
+		dir, live = f, f.live
+	}
 	si := snapshot.SourceInfo{Host: r.host, UserName: userName, Path: source}
 
 	var man *snapshot.Manifest
@@ -251,8 +300,6 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		}
 		u := upload.NewUploader(keepBackups{w})
 		u.CheckpointInterval = checkpointInterval
-		// Kopia would otherwise skip files named by any .kopiaignore.
-		u.DisableIgnoreRules = true
 		defer context.AfterFunc(ctx, u.Cancel)()
 
 		man, err = u.Upload(ctx, dir, backupPolicy(opt), si, previous...)
@@ -265,6 +312,15 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		if man.IncompleteReason != "" {
 			return fmt.Errorf("backup is incomplete: %s", man.IncompleteReason)
 		}
+		if opt.Snapshot != nil {
+			if err := opt.Snapshot.Check(ctx); err != nil {
+				return fmt.Errorf("%w: %w", ErrSnapshotFailed, err)
+			}
+			if opt.RequireSnapshot && len(live.list) > 0 {
+				return fmt.Errorf("%w: it doesn't have these folders, which are on another file system: %s",
+					ErrSnapshotFailed, strings.Join(live.paths(source), ", "))
+			}
+		}
 		_, err = snapshot.SaveSnapshot(ctx, w, man)
 		return err
 	}
@@ -274,7 +330,9 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	if err != nil {
 		return Backup{}, fmt.Errorf("backing up %s: %w", source, err)
 	}
-	return toBackup(man), nil
+	b := toBackup(man)
+	b.Live = live.paths(source)
+	return b, nil
 }
 
 // Backups lists completed backups, oldest first.
@@ -302,7 +360,7 @@ func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
 }
 
 // Restore writes a backup's contents into the folder dest, creating it if
-// needed.
+// needed. It refuses a folder inside the repository.
 func (r *Repo) Restore(ctx context.Context, id, dest string, opt RestoreOptions) error {
 	return r.watch.run(ctx, func(ctx context.Context) error { return r.restore(ctx, id, dest, opt) })
 }
@@ -316,6 +374,9 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 	if err != nil {
 		return err
 	}
+	if r.path != "" && Contains(r.path, dest) {
+		return fmt.Errorf("%s is inside the backup repository at %s: restore to another folder", dest, r.path)
+	}
 	entries, err := os.ReadDir(dest)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -328,18 +389,11 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 	if err != nil {
 		return err
 	}
-	out := &restore.FilesystemOutput{
-		TargetPath:           dest,
-		OverwriteDirectories: opt.Overwrite,
-		OverwriteFiles:       opt.Overwrite,
-		OverwriteSymlinks:    opt.Overwrite,
-		WriteFilesAtomically: true,
-		SkipOwners:           os.Geteuid() != 0, // only root can give files away
-	}
+	out := newOutput(dest, len(entries) == 0, opt)
 	if err := out.Init(ctx); err != nil {
 		return err
 	}
-	if _, err := restore.Entry(ctx, r.rep, out, root, restore.Options{
+	if _, err := restore.Entry(ctx, r.rep, newFolderTimes(wholeFiles{out, dest}, r.rep, man.RootEntry), root, restore.Options{
 		// Zero would write placeholders instead of files, and report success.
 		RestoreDirEntryAtDepth: math.MaxInt32,
 	}); err != nil {
@@ -381,11 +435,39 @@ func openStorage(ctx context.Context, cfg Config, create bool) (blob.Storage, er
 	if err != nil {
 		return nil, err
 	}
+	if !create {
+		if err := checkLayout(path); err != nil {
+			return nil, err
+		}
+	}
 	st, err := filesystem.New(ctx, &filesystem.Options{Path: path}, create)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, path)
 	}
 	return st, err
+}
+
+// layoutFile says how a repository's files are divided over folders. If it's
+// missing, Kopia writes one, even when only reading, with another division than
+// new repositories have. Then it finds no backups. defaultLayout is what it
+// writes for a new repository.
+const (
+	layoutFile    = sharded.ParametersFile
+	defaultLayout = `{"default":[1,3],"maxNonShardedLength":20}`
+)
+
+// checkLayout returns an error if a folder has a repository without its layout.
+func checkLayout(path string) error {
+	_, err := os.Stat(filepath.Join(path, layoutFile))
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrTargetMissing, path)
+	}
+	return fmt.Errorf("the repository at %s is incomplete: its hidden file %s is missing. "+
+		"If this is a copy, copy the original again with its hidden files. "+
+		"If there is no original any more, make that file and put this in it: %s", path, layoutFile, defaultLayout)
 }
 
 // repositoryID reads the ID straight from the target.
@@ -433,17 +515,14 @@ func openError(err error) error {
 // backupPolicy is used instead of any policy stored in the repository, so that
 // nothing outside Kauri changes what gets backed up.
 func backupPolicy(opt BackupOptions) *policy.Tree {
-	p := *policy.DefaultPolicy
+	p := *excludePolicy(opt.Exclude)
 	p.CompressionPolicy.CompressorName = "zstd"
 	if runtime.GOOS == "windows" {
 		// Report junctions and other links Kopia can't store. Elsewhere the
 		// unsupported types are sockets, pipes and devices, which hold no data.
 		p.ErrorHandlingPolicy.IgnoreUnknownTypes = policy.NewOptionalBool(false)
 	}
-	if opt.RequireSnapshot {
-		p.OSSnapshotPolicy.VolumeShadowCopy.Enable = policy.NewOSSnapshotMode(policy.OSSnapshotAlways)
-	}
-	return policy.BuildTree(nil, &p)
+	return sourcePolicy(&p)
 }
 
 func toBackup(m *snapshot.Manifest) Backup {

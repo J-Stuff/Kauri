@@ -23,7 +23,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -160,6 +160,71 @@ jobs:
           }
           "KAURI_TEST_SMALL_DISK=$folder" >> $env:GITHUB_ENV
 
+      # A disk that a test mounts in different places, like a USB disk.
+      - name: Make a movable disk (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          truncate --size 200M "$RUNNER_TEMP/movable.img"
+          mkfs.ext4 -q -E "root_owner=$(id -u):$(id -g)" "$RUNNER_TEMP/movable.img"
+          device=$(sudo losetup --find --show "$RUNNER_TEMP/movable.img")
+          sudo udevadm settle
+          echo "KAURI_TEST_MOVABLE_DISK=$device" >> "$GITHUB_ENV"
+      - name: Make a movable disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $image = "$env:RUNNER_TEMP\movable.vhdx"
+          @"
+          create vdisk file="$image" maximum=200 type=expandable
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick
+          remove all noerr
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\movable.txt"
+          diskpart /s "$env:RUNNER_TEMP\movable.txt"
+          if ($LASTEXITCODE) { exit 1 }
+          $volume = (Get-DiskImage -ImagePath $image | Get-Disk | Get-Partition | Get-Volume).UniqueId
+          if ($volume -notlike '\\?\Volume{*}\') { throw "no volume found: $volume" }
+          "KAURI_TEST_MOVABLE_DISK=$volume" >> $env:GITHUB_ENV
+
+      # Disks of each kind that can make snapshots. "nested" is a Btrfs subvolume
+      # or ZFS dataset of its own, which a snapshot of its parent doesn't include.
+      - name: Make disks that have snapshots (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --quiet --yes \
+            btrfs-progs lvm2 thin-provisioning-tools xfsprogs zfsutils-linux
+          disk() { # name, size
+            truncate --size "$2" "$RUNNER_TEMP/$1.img"
+            sudo losetup --find --show "$RUNNER_TEMP/$1.img"
+          }
+          at="$RUNNER_TEMP/snapshots"
+          mkdir -p "$at"/{btrfs,xfs,thin,zfs}
+
+          device=$(disk btrfs 300M)
+          sudo mkfs.btrfs --quiet "$device"
+          sudo mount "$device" "$at/btrfs"
+          sudo btrfs subvolume create "$at/btrfs/nested"
+
+          device=$(disk lvm 1500M)
+          sudo vgcreate kauri-test "$device"
+          sudo lvcreate --yes --size 396M --name thick kauri-test
+          sudo lvcreate --yes --type thin-pool --size 400M --name pool kauri-test
+          sudo lvcreate --yes --thin --virtualsize 300M --name thin kauri-test/pool
+          sudo mkfs.xfs -q /dev/kauri-test/thick
+          sudo mkfs.ext4 -q /dev/kauri-test/thin
+          sudo mount /dev/kauri-test/thick "$at/xfs"
+          sudo mount /dev/kauri-test/thin "$at/thin"
+
+          device=$(disk zfs 300M)
+          sudo zpool create -m "$at/zfs" kauri-test "$device"
+          sudo zfs create kauri-test/nested
+          sudo zfs create -o mountpoint="$at/my photos" "kauri-test/my photos"
+
+          disks="btrfs=$at/btrfs:lvm=$at/xfs:lvm=$at/thin:zfs=$at/zfs:zfs=$at/my photos"
+          echo "KAURI_TEST_SNAPSHOTS=$disks" >> "$GITHUB_ENV"
+
       # A small S3 server, which the S3 tests start for themselves.
       - name: Download VersityGW
         env:
@@ -180,7 +245,10 @@ jobs:
           echo "KAURI_TEST_VERSITYGW=$RUNNER_TEMP/$BINARY" >> "$GITHUB_ENV"
 
       - name: go test
-        run: go test -race ./...
+        # Every test that opens a repository derives its key, which is slow on
+        # purpose, and more so with -race. That takes some packages more than
+        # Go's default limit of 10 minutes.
+        run: go test -race -timeout 30m ./...
 
       # A skipped or missing test passes in a normal run. These proofs must
       # really run, so check the output as well as the exit code.
@@ -204,11 +272,14 @@ jobs:
           prove ./internal/repo '^TestFullDisk$'
           prove ./internal/repo '^TestTargetThatDisappears$'
           prove ./internal/agent '^TestRecoveryKitWorksWithStockKopia$'
+          prove ./internal/agent '^TestRealDiskThatMoves$'
           prove ./internal/api .
           prove ./internal/privatedir .
+          prove ./internal/volume '^(TestMounts|TestOnSystemVolume)$'
           prove ./cmd/kauri .
           if [ "$RUNNER_OS" = Windows ]; then
             prove ./internal/repo '^TestVSS'
+            prove ./internal/volume '^(TestVSS|TestIdentifyAndFind$)'
             prove ./internal/smb '^TestLocalSystemService'
             prove ./internal/agent '^TestWindowsFileShare$'
             # The skipped one checks Unix permissions.
@@ -217,6 +288,10 @@ jobs:
             prove ./internal/repo '^TestS3'
             prove ./internal/agent '^TestMountedFileShare$'
             prove ./internal/repo '^TestSystemFoldersAreRefused$'
+            # Only root can make snapshots. Not every sudo can pass on the
+            # whole environment, so name what the test needs.
+            prove ./internal/agent '^TestRealSnapshots$' \
+              -exec "sudo -n env 'KAURI_TEST_SNAPSHOTS=$KAURI_TEST_SNAPSHOTS'"
           fi
 
   cross-compile:

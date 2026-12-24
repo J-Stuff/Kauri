@@ -290,6 +290,23 @@ func TestPruneKeepsPinnedBackups(t *testing.T) {
 
 // Kopia applies its own default retention, 10 latest and so on, each time a
 // long backup saves a checkpoint. Not parallel: it changes a package variable.
+// Kopia doesn't wait for a checkpoint that is being saved when the backup
+// finishes, so it can look newer than the backup it belongs to.
+func TestPruneRemovesACheckpointSavedAfterItsBackup(t *testing.T) {
+	h := newHistory(t)
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	late := func(m *snapshot.Manifest) { m.EndTime = m.StartTime.Add(2 * time.Minute) }
+	done := h.add(t, start)
+	h.add(t, start, checkpoint, late)
+	h.prune(t, h.src, repo.Retention{Latest: 100})
+	h.assertManifests(t, done)
+
+	// One of a backup that didn't finish is where the next one goes on.
+	unfinished := h.add(t, start.Add(time.Hour), checkpoint, late)
+	h.prune(t, h.src, repo.Retention{Latest: 100})
+	h.assertManifests(t, done, unfinished)
+}
+
 func TestLongBackupDoesNotDeleteOldBackups(t *testing.T) {
 	h := newHistory(t)
 	h.src = sourceTree(t)
@@ -321,6 +338,36 @@ func TestLongBackupDoesNotDeleteOldBackups(t *testing.T) {
 	}
 	h.prune(t, h.src, repo.Retention{Latest: 100})
 	h.assertManifests(t, want...)
+}
+
+// A computer that was renamed passes the name it had before, so that its older
+// backups and the upkeep of the repository stay its own.
+func TestComputerNameIsTheOneGiven(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg, id := createRepo(t)
+	cfg.Computer = "name-from-before"
+	src := t.TempDir()
+	write(t, filepath.Join(src, "file"), []byte("x"))
+	r := openRepo(t, cfg, id)
+	backup(t, r, src)
+	latest := backup(t, r, src)
+	man, err := snapshot.LoadSnapshot(ctx, openKopia(t, cfg, id), manifest.ID(latest.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if man.Source.Host != cfg.Computer {
+		t.Errorf("the backup is from %q, want %q", man.Source.Host, cfg.Computer)
+	}
+	if n, err := r.Prune(ctx, src, repo.Retention{Latest: 1}); n != 1 || err != nil {
+		t.Errorf("Prune = %d, %v, want 1 deleted", n, err)
+	}
+	if err := r.Maintain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := owner(t, cfg, id), "kauri@"+cfg.Computer; got != want {
+		t.Errorf("owner = %q, want %q", got, want)
+	}
 }
 
 func schedule(t *testing.T, cfg repo.Config, id string) *maintenance.Schedule {

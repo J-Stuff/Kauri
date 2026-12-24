@@ -92,12 +92,16 @@ func sourceTree(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
-	if err := os.Chtimes(filepath.Join(root, "empty.txt"), old, old); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Chmod(filepath.Join(root, "docs", "read-only.txt"), 0o444); err != nil {
 		t.Fatal(err)
+	}
+	// The folders come last, and are older than the files in them.
+	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	for i, name := range []string{"empty.txt", "docs", "empty dir", "."} {
+		mtime := old.AddDate(i, 0, 0)
+		if err := os.Chtimes(filepath.Join(root, name), mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return root
 }
@@ -115,7 +119,9 @@ func readTree(t *testing.T, root string) map[string]entry {
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
+		// Not d.Info: on Windows that has the times from the listing of the
+		// parent folder, which can be out of date.
+		info, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
@@ -142,6 +148,11 @@ func readTree(t *testing.T, root string) map[string]entry {
 
 func assertSameTree(t *testing.T, want, got string) {
 	t.Helper()
+	compareTrees(t, want, got, true)
+}
+
+func compareTrees(t *testing.T, want, got string, folderTimes bool) {
+	t.Helper()
 	w, g := readTree(t, want), readTree(t, got)
 	for p, we := range w {
 		ge, ok := g[p]
@@ -152,9 +163,7 @@ func assertSameTree(t *testing.T, want, got string) {
 			t.Errorf("%q has different contents", p)
 		case we.mode != ge.mode:
 			t.Errorf("%q mode = %v, want %v", p, ge.mode, we.mode)
-		case we.mode.IsDir():
-			// Known limitation: Kopia stores a folder's modified time but
-			// restores the newest time found inside the folder instead.
+		case we.mode.IsDir() && !folderTimes:
 		case !we.mtime.Equal(ge.mtime):
 			t.Errorf("%q modified %v, want %v", p, ge.mtime, we.mtime)
 		}
@@ -323,9 +332,6 @@ func TestCancelledBackupIsNotRecorded(t *testing.T) {
 
 func TestRequiredSnapshotIsNeverSilentlySkipped(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("supported on Windows")
-	}
 	cfg, id := createRepo(t)
 	r := openRepo(t, cfg, id)
 	_, err := r.Backup(context.Background(), sourceTree(t), repo.BackupOptions{RequireSnapshot: true})
@@ -473,8 +479,127 @@ func TestRestoreOfDamagedRepositoryFails(t *testing.T) {
 
 	cfg.StateDir = t.TempDir() // no cached copies
 	r2 := openRepo(t, cfg, id)
-	if err := r2.Restore(ctx, b.ID, filepath.Join(t.TempDir(), "d"), repo.RestoreOptions{}); err == nil {
+	dest := filepath.Join(t.TempDir(), "d")
+	if err := r2.Restore(ctx, b.ID, dest, repo.RestoreOptions{}); err == nil {
 		t.Error("restoring damaged data reported success")
+	}
+	want := readTree(t, src)
+	for p, got := range readTree(t, dest) {
+		if got.data != want[p].data {
+			t.Errorf("%s was left behind with the wrong contents", p)
+		}
+	}
+}
+
+// Storing every file on the disk before the next one makes a restore of many
+// small files take many times as long. Only a file that replaces another one
+// needs it.
+func TestRestoreIsOnlyAtomicWhereFilesExist(t *testing.T) {
+	t.Parallel()
+	if repo.RestoresAtomically(t.TempDir(), true) {
+		t.Error("a restore into an empty folder waits for the disk after every file")
+	}
+	if !repo.RestoresAtomically(t.TempDir(), false) {
+		t.Error("a restore over existing files can leave half a file in place of a good one")
+	}
+}
+
+// Kopia's cache would store all file contents a second time during a restore,
+// and wait for the disk after each one.
+func TestReadOnlyKeepsNoCache(t *testing.T) {
+	t.Parallel()
+	cfg, id := createRepo(t)
+	w, err := repo.Open(context.Background(), cfg, id, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := backup(t, w, sourceTree(t))
+	if err := w.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(cfg.StateDir, id+".cache")
+	if _, err := os.Stat(cache); err != nil {
+		t.Fatalf("a backup keeps a cache: %v", err)
+	}
+	cfg.ReadOnly = true
+	r := openRepo(t, cfg, id)
+	if _, err := os.Stat(cache); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old cache is still there: %v", err)
+	}
+	if err := r.Restore(context.Background(), b.ID, filepath.Join(t.TempDir(), "d"), repo.RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for p := range readTree(t, cfg.StateDir) {
+		if p != "." && p != id+".config" {
+			t.Errorf("%s was left in the state folder", p)
+		}
+	}
+}
+
+// An old cache that can't be deleted only takes up space. It must not be what
+// stops someone from getting their files back.
+func TestRestoreWhenTheOldCacheCannotBeDeleted(t *testing.T) {
+	t.Parallel()
+	cfg, id := createRepo(t)
+	src := sourceTree(t)
+	b := backup(t, openRepo(t, cfg, id), src) // still open: enough on Windows
+	cache := filepath.Join(cfg.StateDir, id+".cache")
+	if err := os.Chmod(cache, 0o500); err != nil { // enough elsewhere
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(cache, 0o700) }) //nolint:errcheck // so that it can be deleted
+	cfg.ReadOnly = true
+	dest := filepath.Join(t.TempDir(), "restored")
+	if err := openRepo(t, cfg, id).Restore(context.Background(), b.ID, dest, repo.RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	assertSameTree(t, src, dest)
+	if _, err := os.Stat(cache); err != nil && os.Geteuid() != 0 {
+		t.Errorf("this test needs a cache that can't be deleted: %v", err)
+	}
+}
+
+// A second name for the old file shows whether it was replaced or written over.
+func TestRestoreReplacesExistingFilesWhole(t *testing.T) {
+	t.Parallel()
+	src := filepath.Join(t.TempDir(), "s")
+	write(t, filepath.Join(src, "f.txt"), []byte("from backup"))
+	cfg, id := createRepo(t)
+	r := openRepo(t, cfg, id)
+	b := backup(t, r, src)
+	dest, other := t.TempDir(), filepath.Join(t.TempDir(), "other name")
+	write(t, filepath.Join(dest, "f.txt"), []byte("old"))
+	if err := os.Link(filepath.Join(dest, "f.txt"), other); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Restore(context.Background(), b.ID, dest, repo.RestoreOptions{Overwrite: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dest, "f.txt")); string(got) != "from backup" {
+		t.Errorf("f.txt = %q", got)
+	}
+	if got, _ := os.ReadFile(other); string(got) != "old" {
+		t.Errorf("the old file was written over: %q", got)
+	}
+}
+
+// A file that was there first isn't the restore's to clean up.
+func TestFailedRestoreKeepsAFileThatWasThere(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f.txt")
+	write(t, p, []byte("mine"))
+	if err := repo.FailToWrite(dir, "f.txt"); err == nil {
+		t.Fatal("no error")
+	}
+	if got, _ := os.ReadFile(p); string(got) != "mine" {
+		t.Errorf("f.txt = %q", got)
+	}
+	if err := repo.FailToWrite(dir, "new.txt"); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "new.txt")); err == nil {
+		t.Error("half a file was left behind")
 	}
 }
 
@@ -489,6 +614,49 @@ func TestTargetHoldsNoPlaintext(t *testing.T) {
 	for p, e := range readTree(t, cfg.Path) {
 		if bytes.Contains([]byte(e.data), marker) || bytes.Contains([]byte(p), marker) {
 			t.Errorf("%s contains plaintext", p)
+		}
+	}
+}
+
+// A read-only repository may be the last copy of someone's files.
+func TestReadOnly(t *testing.T) {
+	ctx := context.Background()
+	cfg, id := createRepo(t)
+	src := sourceTree(t)
+	made := backup(t, openRepo(t, cfg, id), src)
+	before := readTree(t, cfg.Path)
+
+	cfg.ReadOnly, cfg.StateDir = true, t.TempDir()
+	r, err := repo.Open(ctx, cfg, id, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(src, "new.txt"), []byte("new"))
+	if _, err := r.Backup(ctx, src, repo.BackupOptions{}); err == nil {
+		t.Error("a backup to a read-only repository reported success")
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	if err := r.Restore(ctx, made.ID, dest, repo.RestoreOptions{}); err != nil {
+		t.Errorf("Restore: %v", err)
+	}
+	if list, err := r.Backups(ctx); err != nil || len(list) != 1 {
+		t.Errorf("Backups = %+v, %v, want one", list, err)
+	}
+	if err := r.Close(ctx); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	after := readTree(t, cfg.Path)
+	for p, was := range before {
+		if now, ok := after[p]; !ok {
+			t.Errorf("%s is gone from the repository", p)
+		} else if now != was {
+			t.Errorf("%s changed in the repository: mode %v, time %v, %d bytes; now mode %v, time %v, %d bytes",
+				p, was.mode, was.mtime, len(was.data), now.mode, now.mtime, len(now.data))
+		}
+	}
+	for p := range after {
+		if _, ok := before[p]; !ok {
+			t.Errorf("%s is new in the repository", p)
 		}
 	}
 }

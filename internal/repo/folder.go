@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/blob/filesystem"
@@ -106,4 +108,27 @@ func (g guardedFolder) explain(ctx context.Context, err error) error {
 		}
 	}
 	return err
+}
+
+// Contains reports whether path is folder or is somewhere inside it, even if
+// path doesn't exist yet. It asks the system about each parent, so links and
+// letter case don't fool it.
+func Contains(folder, path string) bool {
+	want, err := os.Stat(folder)
+	if err != nil {
+		return false // a missing folder has nothing in it
+	}
+	for {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			path = real
+		}
+		if info, err := os.Stat(path); err == nil && os.SameFile(want, info) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
 }
