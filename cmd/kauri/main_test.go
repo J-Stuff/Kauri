@@ -69,6 +69,7 @@ type cli struct {
 	t            *testing.T
 	bin, address string
 	dir          string // where the commands run
+	pid          int    // the service's, until something restarts it
 }
 
 // run returns what a command prints, in whichever way it ends.
@@ -140,6 +141,7 @@ func startServiceToKill(t *testing.T) (c cli, killAndRestart func()) {
 		}
 	})
 	start()
+	c.pid = service.Process.Pid
 	return c, func() {
 		t.Helper()
 		if err := service.Process.Kill(); err != nil {
