@@ -19,7 +19,8 @@ case "$new" in
     remove() { dpkg -r kauri; }
     ;;
   *.rpm)
-    install() { rpm -U "$1"; }
+    # Fedora 45 and later refuse unsigned packages without --nosignature.
+    install() { rpm -U --nosignature "$1"; }
     remove() { rpm -e kauri; }
     ;;
   *.msi)
@@ -179,7 +180,7 @@ wait_until_ready
 if [ -d /run/systemd/system ]; then
   step "Upgrade a service that was turned off"
   systemctl disable --now kauri
-  if [[ "$new" = *.rpm ]]; then rpm -U --replacepkgs "$new"; else install "$new"; fi
+  if [[ "$new" = *.rpm ]]; then rpm -U --nosignature --replacepkgs "$new"; else install "$new"; fi
   ! systemctl is-enabled kauri || fail "the upgrade turned the service back on"
   ! systemctl is-active kauri || fail "the upgrade started the service"
 fi

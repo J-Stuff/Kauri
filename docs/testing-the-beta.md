@@ -26,6 +26,10 @@ off for Kauri.
 
 **Fedora, Red Hat or similar:** `sudo dnf install ./kauri-VERSION.x86_64.rpm`
 
+Fedora 45 and later may refuse the package because it isn't signed. If you accept
+that, install it with `sudo rpm -U --nosignature ./kauri-VERSION.x86_64.rpm`. This
+skips the signature check for this one package only.
+
 `kauri status` shows whether the service is running. On Linux, put `sudo` in front
 of every `kauri` command.
 

@@ -44,14 +44,10 @@ jobs:
             image: docker.io/library/debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
             package: deb
             setup: apt-get update && apt-get install --yes systemd curl
-          # Fedora 45 refuses packages that aren't signed, and Kauri's aren't.
-          # The second command turns that off, as someone who wants Kauri must.
           - name: Fedora 45
             image: docker.io/library/fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
             package: rpm
-            setup: >-
-              dnf --assumeyes install systemd /usr/bin/curl util-linux shadow-utils findutils tar
-              && echo '%_pkgverify_level digest' > /etc/rpm/macros.verify
+            setup: dnf --assumeyes install systemd /usr/bin/curl util-linux shadow-utils findutils tar
           - name: AlmaLinux 10
             image: docker.io/library/almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
             package: rpm
