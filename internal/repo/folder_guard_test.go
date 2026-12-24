@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,11 +28,6 @@ type hooked struct {
 	blob.Storage
 	before  func()
 	listErr error
-}
-
-func (h hooked) DeleteBlob(ctx context.Context, id blob.ID) error {
-	h.before()
-	return h.Storage.DeleteBlob(ctx, id)
 }
 
 func (h hooked) ListBlobs(ctx context.Context, prefix blob.ID, callback func(blob.Metadata) error) error {
@@ -61,6 +58,27 @@ func unplug(t *testing.T, path string) bool {
 	return err == nil
 }
 
+// contents returns the files and folders in path, with what's in the files.
+func contents(t *testing.T, path string) map[string]string {
+	t.Helper()
+	all := map[string]string{}
+	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			all[p] = ""
+			return err
+		}
+		data, err := os.ReadFile(p)
+		all[p] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+func names(contents map[string]string) []string { return slices.Sorted(maps.Keys(contents)) }
+
 // These are moments that TestTargetThatDisappears can't hit on purpose.
 func TestGuardedFolder(t *testing.T) {
 	ctx := context.Background()
@@ -72,6 +90,9 @@ func TestGuardedFolder(t *testing.T) {
 		path = t.TempDir()
 		id, err := Create(ctx, Config{Path: path, StateDir: t.TempDir()}, key)
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "p123.f"), []byte("old"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return path, id
@@ -139,11 +160,13 @@ func TestGuardedFolder(t *testing.T) {
 			path, id := newRepo(t)
 			other, _ := newRepo(t)
 			stays := false
+			var before map[string]string
 			g := open(t, path, id, func() {
 				if stays = !unplug(t, path); !stays {
 					if err := os.Rename(other, path); err != nil {
 						t.Error(err)
 					}
+					before = contents(t, path)
 				}
 			}, nil)
 			err := use(g)
@@ -156,11 +179,67 @@ func TestGuardedFolder(t *testing.T) {
 			if !errors.Is(err, ErrWrongRepository) {
 				t.Errorf("got %v, want ErrWrongRepository", err)
 			}
-			if _, err := os.Stat(filepath.Join(path, "p")); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("something was written to the other repository: %v", err)
+			if after := contents(t, path); !maps.Equal(before, after) {
+				t.Errorf("the other repository changed from %q to %q", names(before), names(after))
 			}
 		})
 	}
+
+	// Opening a repository makes Kopia read its layout, or write one.
+	t.Run("opening a folder left behind", func(t *testing.T) {
+		_, id := newRepo(t)
+		w, path := newWatch(), t.TempDir()
+		w.id = id
+		if _, err := newGuardedFolder(withWatch(ctx, w), &filesystem.Options{Path: path}, false); err == nil {
+			t.Error("opened an empty folder")
+		}
+		if left := contents(t, path); len(left) > 1 {
+			t.Errorf("the folder left behind has %q in it", names(left))
+		}
+	})
+	t.Run("opening another repository", func(t *testing.T) {
+		_, id := newRepo(t)
+		path, _ := newRepo(t)
+		w := newWatch()
+		w.id = id
+		if _, err := newGuardedFolder(withWatch(ctx, w), &filesystem.Options{Path: path}, false); !errors.Is(err, ErrWrongRepository) {
+			t.Errorf("got %v, want ErrWrongRepository", err)
+		}
+	})
+	t.Run("a file in a folder of its own", func(t *testing.T) {
+		path, id := newRepo(t)
+		g := open(t, path, id, func() {}, nil)
+		const long = "p0123456789abcdef0123456789abcdef"
+		if err := g.PutBlob(ctx, long, text("data"), blob.PutOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(path, "p", "012", long[4:]+".f")
+		if got, err := os.ReadFile(file); err != nil || string(got) != "data" {
+			t.Errorf("got %q, %v", got, err)
+		}
+		for range 2 { // a file that's already gone is no problem
+			if err := g.DeleteBlob(ctx, long); err != nil {
+				t.Error(err)
+			}
+		}
+		if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the file is still there: %v", err)
+		}
+	})
+	t.Run("no temporary file stays after an error", func(t *testing.T) {
+		path, id := newRepo(t)
+		g := open(t, path, id, func() {}, nil)
+		if err := os.MkdirAll(filepath.Join(path, "p9.f", "in the way"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		before := contents(t, path)
+		if err := g.PutBlob(ctx, "p9", text("data"), blob.PutOptions{}); err == nil {
+			t.Error("replaced a folder")
+		}
+		if after := contents(t, path); !maps.Equal(before, after) {
+			t.Errorf("files left behind: %q", names(after))
+		}
+	})
 
 	// Kopia would try again for ever.
 	t.Run("a listing that fails", func(t *testing.T) {

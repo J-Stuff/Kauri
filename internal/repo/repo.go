@@ -473,11 +473,9 @@ func openStorage(ctx context.Context, cfg Config, create bool) (blob.Storage, er
 		return nil, err
 	}
 	if !create {
-		if err := checkLayout(path); err != nil {
-			return nil, err
-		}
+		return newGuardedFolder(ctx, &filesystem.Options{Path: path}, false)
 	}
-	st, err := filesystem.New(ctx, &filesystem.Options{Path: path}, create)
+	st, err := filesystem.New(ctx, &filesystem.Options{Path: path}, true)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, path)
 	}
