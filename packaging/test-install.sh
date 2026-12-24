@@ -127,12 +127,15 @@ elif [[ "$new" = *.msi ]]; then
   export password
   MSYS_NO_PATHCONV=1 net user kauri-outsider "$password" /add
   as_outsider() { # runs PowerShell code
-    code=$(printf %s "$1" | iconv -t UTF-16LE | base64 -w 0) powershell -NoProfile -Command '
+    local result=0
+    code=$(printf %s "$1" | iconv -t UTF-16LE | base64 -w 0) timeout 120 powershell -NoProfile -Command '
       $secret = ConvertTo-SecureString $env:password -AsPlainText -Force
       $who = New-Object Management.Automation.PSCredential("kauri-outsider", $secret)
       $p = Start-Process powershell -Credential $who -WorkingDirectory C:\ -Wait -PassThru `
         -ArgumentList "-NoProfile", "-EncodedCommand", $env:code
-      exit $p.ExitCode'
+      exit $p.ExitCode' || result=$?
+    [ "$result" != 124 ] || fail "still not done after two minutes: $1"
+    return "$result"
   }
   make_pipe() {
     as_outsider "\$ErrorActionPreference = 'Stop'; (New-Object IO.Pipes.NamedPipeServerStream('$1')).Dispose()"
@@ -144,9 +147,12 @@ elif [[ "$new" = *.msi ]]; then
   wait_until_ready
   pid() { sc.exe queryex Kauri | grep -w PID; }
   before=$(pid)
+  # Without the \r that PowerShell ends a line with: msiexec would open a window.
   product=$(powershell -NoProfile -Command '
     (Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* |
-      Where-Object DisplayName -eq Kauri).PSChildName')
+      Where-Object DisplayName -eq Kauri).PSChildName' | tr -d '\r')
+  [[ "$product" =~ ^\{[0-9A-F-]{36}\}$ ]] || fail "this isn't a product code: $product"
+  echo "The product code is $product"
   as_outsider "exit (Start-Process msiexec -ArgumentList '/fa $product /qn /norestart' -Wait -PassThru).ExitCode" ||
     echo "the repair exited with $?"
   [ "$(pid)" = "$before" ] || fail "a repair stopped the service"

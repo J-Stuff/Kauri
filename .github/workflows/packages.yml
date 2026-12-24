@@ -94,6 +94,7 @@ jobs:
           mv dist old
           packaging/build.sh "$VERSION" windows amd64
       - name: Try the .msi
+        timeout-minutes: 15 # less than the job, which would leave no log
         run: packaging/test-install.sh old/*.msi dist/*.msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -128,4 +129,5 @@ jobs:
           name: old-windows
           path: old
       - name: Try the .msi
+        timeout-minutes: 15 # less than the job, which would leave no log
         run: packaging/test-install.sh old/*.msi dist/*.msi
