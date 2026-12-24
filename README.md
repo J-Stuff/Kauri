@@ -216,13 +216,22 @@ asking for approval, so without administrator rights.
 ### Installers
 
 `packaging/build.sh VERSION linux|windows ARCH` puts installers in `dist/`. It
-needs [go-licenses](https://github.com/google/go-licenses), and
+needs [go-licenses](https://github.com/google/go-licenses),
+[cyclonedx-gomod](https://github.com/CycloneDX/cyclonedx-gomod), and
 [nfpm](https://nfpm.goreleaser.com) for the `.deb` and `.rpm` packages or
 [WiX 5](https://wixtoolset.org) for the `.msi`, which can only be built on
 Windows. CI installs, upgrades and uninstalls them with
 `packaging/test-install.sh`. `packaging/build-gui.sh VERSION` makes the packages of
-the window for Linux. Pushing a tag such as `v0.1.0-beta.1` publishes a
-pre-release.
+the window for Linux.
+
+Pushing a tag such as `v0.1.0-beta.1` publishes a pre-release: `.deb` and `.rpm`
+packages for Intel and AMD (`amd64`) and for ARM (`arm64`), the window for Linux on
+`amd64` only, and an `.msi` for `amd64`, which Windows 11 on ARM can run too. A
+`.cdx.json` file for each program lists the Go modules in it, in the CycloneDX
+format. The packages aren't signed. GitHub records which workflow run and commit
+each file came from;
+[Testing the beta](docs/testing-the-beta.md#check-the-download) explains how to
+check that.
 
 ### Module path
 

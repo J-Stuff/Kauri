@@ -10,17 +10,22 @@ recovery key or a password.
 ## 1. Install
 
 Get the installer from the [releases page](https://github.com/J-Stuff/Kauri/releases).
+[Check the download](#check-the-download) below explains how to see where it came
+from before you install it.
 
-**Windows 10 or 11, 64-bit:** open the `.msi` file. It isn't signed, so Windows
-warns about an unknown publisher. To go on, choose **More info**, then **Run
-anyway**. If you'd rather not, stop here: that's a sensible choice for unsigned
-software. Then open a new prompt with **Run as administrator** and use it for the
-commands below.
+**Windows 10 or 11 on an Intel or AMD processor, or Windows 11 on ARM:** open the
+`.msi` file. There is one for all of them. It isn't signed, so Windows warns about
+an unknown publisher. To go on, choose **More info**, then **Run anyway**. If you'd
+rather not, stop here: that's a sensible choice for unsigned software. Then open a
+new prompt with **Run as administrator** and use it for the commands below.
 
 On Windows 11, **Smart App Control** may block Kauri completely, without a way to
 allow only this program. To see whether it is on, open **Windows Security**, then
 **App & browser control**. If it is on, test on another computer: don't turn it
 off for Kauri.
+
+On Linux, the commands below are for Intel and AMD processors. On ARM, take the
+file with `arm64` or `aarch64` in its name instead.
 
 **Debian or Ubuntu:** `sudo apt install ./kauri_VERSION_amd64.deb`
 
@@ -46,6 +51,24 @@ of every `kauri` command.
 keys and backups stay. If a recovery kit is for S3 storage, save a new one with
 `kauri repo kit NAME --kit FILE`: the old one has a command without your S3 keys,
 which doesn't work.
+
+### Check the download
+
+You can check that a file was made by a workflow in Kauri's repository on GitHub,
+and that nobody changed it since. You need the [GitHub CLI](https://cli.github.com)
+and a GitHub account. Log in once with `gh auth login`, then run this in the folder
+with the download:
+
+```sh
+gh attestation verify FILE --repo J-Stuff/Kauri
+```
+
+It should say that the verification succeeded. If it fails, don't install the file.
+The first two betas, 0.1.0-beta.1 and 0.1.0-beta.2, are older than this check, so it
+always fails for them.
+
+This isn't a signature on the installer: Windows and Fedora still warn. It tells you
+where the file came from, not that Kauri has no bugs.
 
 ## 2. Back up
 
@@ -145,6 +168,8 @@ service's log, after taking out anything private, such as names of folders:
   servers VersityGW and MinIO, on the same computer
 - file shares on a real NAS: only Windows' own server and Samba, on the same
   computer
+- Windows and Linux on ARM processors by people: only automatic tests have run
+  there
 - upgrading from the first beta on an ARM processor
 - backups of more than about 5 GB or 100,000 files
 - backups that take more than about an hour
