@@ -173,6 +173,8 @@ type Agent struct {
 	since   time.Time // when running started
 	asked   []string  // jobs from AskToRun that haven't finished
 
+	tried map[string]time.Time // when checkDue last checked each repository ID; only it uses this
+
 	wake chan struct{} // tells Run that asked has something new
 }
 
@@ -196,6 +198,7 @@ func New(dir string) (*Agent, error) {
 
 		checkOverlap: checkOverlap,
 		state:        s,
+		tried:        map[string]time.Time{},
 	}
 	snapshots := filepath.Join(dir, "snapshots")
 	a.cleanSnapshots = func(ctx context.Context) error { return volume.CleanSnapshots(ctx, snapshots) }
@@ -673,7 +676,11 @@ func (a *Agent) read(ctx context.Context, repository, use string, do func(*repo.
 	if err != nil {
 		return err
 	}
-	return errors.Join(do(opened), opened.Close(ctx))
+	err = do(opened)
+	if err := opened.Close(ctx); err != nil { // nothing was written, so nothing is lost
+		slog.Warn("closing a repository failed", "repository", repository, "error", err)
+	}
+	return err
 }
 
 // Run starts jobs and checks when they are due, until ctx is done.

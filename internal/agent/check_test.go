@@ -462,3 +462,29 @@ func TestStateFromBeforeChecks(t *testing.T) {
 	}
 	checkNow(t, a, false)
 }
+
+// If the state can't be saved, it doesn't say when the last check was.
+func TestCheckThatCantBeSavedIsNotRepeatedAtOnce(t *testing.T) {
+	a, _, _ := backedUp(t, repo.Retention{})
+	due := a.Status().repository("disk").Created.Add(checkEvery)
+	at := func(after time.Duration) {
+		a.now = func() time.Time { return due.Add(after) }
+		a.checkDue(context.Background())
+	}
+	path := filepath.Join(a.dir, "state.json")
+	if err := errors.Join(os.Rename(path, path+".away"), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	at(0)
+	if err := errors.Join(os.Remove(path), os.Rename(path+".away", path)); err != nil {
+		t.Fatal(err)
+	}
+	at(time.Minute)
+	if c := checksOf(a); c != (Checks{}) {
+		t.Errorf("checked again after a minute: %+v", c)
+	}
+	at(time.Hour)
+	if c := checksOf(a); c.Quick == nil {
+		t.Errorf("an hour later: %+v", c)
+	}
+}

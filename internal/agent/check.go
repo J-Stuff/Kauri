@@ -176,7 +176,14 @@ func (a *Agent) checkDue(ctx context.Context) {
 		if !used || late < 0 || s.Running != "" && late < checkPatience {
 			continue
 		}
+		// The state doesn't say so if it couldn't be saved.
+		if since := now.Sub(a.tried[r.ID]); since >= 0 && since < retryAfter {
+			continue
+		}
 		res, err := a.Check(ctx, r.Name, false)
+		if !errors.Is(err, volume.ErrOffline) {
+			a.tried[r.ID] = a.now()
+		}
 		switch {
 		case ctx.Err() != nil:
 			return
