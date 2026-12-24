@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -162,6 +163,24 @@ func TestS3SilentServerIsGivenUpOn(t *testing.T) {
 			t.Errorf("Create = %v, Open = %v, want ErrTargetNotResponding", createErr, openErr)
 		}
 	})
+}
+
+// Go's HTTP client has limits of its own, shorter than Kauri's.
+func TestS3TimeoutOfTheHTTPClientMeansNotResponding(t *testing.T) {
+	t.Parallel()
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close() //nolint:errcheck // nothing to lose
+	client := http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 50 * time.Millisecond}}
+	_, err = client.Get("https://" + silent.Addr().String()) //nolint:bodyclose // there is no answer
+	if err == nil {
+		t.Fatal("a silent server answered")
+	}
+	if got := repo.S3Error(err); !errors.Is(got, repo.ErrTargetNotResponding) {
+		t.Errorf("err = %v, want ErrTargetNotResponding", got)
+	}
 }
 
 // Giving up on a silent server must not make backups over a slow line

@@ -33,8 +33,8 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// s3Server is a VersityGW process. All tests share one, each with its own
-// bucket.
+// s3Server is a VersityGW or MinIO process. All tests share one, each with its
+// own bucket.
 type s3Server struct {
 	addr                 string // 127.0.0.1:port
 	accessKey, secretKey string
@@ -45,7 +45,10 @@ type s3Server struct {
 
 // sharedS3 starts the server on first use. TestMain stops it.
 var sharedS3 = sync.OnceValues(func() (*s3Server, error) {
-	return startS3Server(os.Getenv("KAURI_TEST_VERSITYGW"))
+	if binary := os.Getenv("KAURI_TEST_MINIO"); binary != "" {
+		return startS3Server(minioCommand(binary))
+	}
+	return startS3Server(versityCommand(os.Getenv("KAURI_TEST_VERSITYGW")))
 })
 
 var s3Started atomic.Bool
@@ -54,7 +57,10 @@ var s3Started atomic.Bool
 const s3Limit = 10 * time.Second
 
 func TestMain(m *testing.M) {
-	repo.SetS3Limits(s3Limit)
+	// The long backup must work with the limits that people have.
+	if os.Getenv("KAURI_TEST_LONG") == "" {
+		repo.SetS3Limits(s3Limit)
+	}
 	code := m.Run()
 	if s3Started.Load() {
 		if s, err := sharedS3(); err == nil {
@@ -66,8 +72,8 @@ func TestMain(m *testing.M) {
 
 func s3ForTest(t *testing.T) *s3Server {
 	t.Helper()
-	if os.Getenv("KAURI_TEST_VERSITYGW") == "" {
-		t.Skip("KAURI_TEST_VERSITYGW is not set")
+	if os.Getenv("KAURI_TEST_VERSITYGW") == "" && os.Getenv("KAURI_TEST_MINIO") == "" {
+		t.Skip("neither KAURI_TEST_VERSITYGW nor KAURI_TEST_MINIO is set")
 	}
 	s3Started.Store(true)
 	s, err := sharedS3()
@@ -77,7 +83,34 @@ func s3ForTest(t *testing.T) *s3Server {
 	return s
 }
 
-func startS3Server(binary string) (_ *s3Server, err error) {
+// s3Command makes the command that starts a server at addr. dir has the
+// certificate and key in certs, and an empty folder named root.
+type s3Command func(addr, accessKey, secretKey, dir string) *exec.Cmd
+
+func versityCommand(binary string) s3Command {
+	return func(addr, accessKey, secretKey, dir string) *exec.Cmd {
+		// The sidecar holds object metadata, so the server needs no xattrs and
+		// runs the same way on every system. It must be outside the root.
+		cmd := exec.Command(binary, "--quiet", "--port", addr,
+			"--cert", filepath.Join(dir, "certs", "public.crt"), "--key", filepath.Join(dir, "certs", "private.key"),
+			"posix", "--sidecar", filepath.Join(dir, "sidecar"), filepath.Join(dir, "root"))
+		cmd.Env = append(os.Environ(), "ROOT_ACCESS_KEY="+accessKey, "ROOT_SECRET_KEY="+secretKey)
+		return cmd
+	}
+}
+
+func minioCommand(binary string) s3Command {
+	return func(addr, accessKey, secretKey, dir string) *exec.Cmd {
+		// MinIO looks for these two file names.
+		cmd := exec.Command(binary, "server", "--quiet", "--address", addr,
+			"--certs-dir", filepath.Join(dir, "certs"), filepath.Join(dir, "root"))
+		cmd.Env = append(os.Environ(), "MINIO_ROOT_USER="+accessKey, "MINIO_ROOT_PASSWORD="+secretKey,
+			"MINIO_BROWSER=off", "MINIO_UPDATE=off")
+		return cmd
+	}
+}
+
+func startS3Server(command s3Command) (_ *s3Server, err error) {
 	dir, err := os.MkdirTemp("", "kauri-s3-")
 	if err != nil {
 		return nil, err
@@ -87,11 +120,8 @@ func startS3Server(binary string) (_ *s3Server, err error) {
 			os.RemoveAll(dir)
 		}
 	}()
-	// The sidecar holds object metadata, so the server needs no xattrs and
-	// runs the same way on every system. It must be outside the root.
-	root, sidecar := filepath.Join(dir, "root"), filepath.Join(dir, "sidecar")
-	for _, d := range []string{root, sidecar} {
-		if err := os.Mkdir(d, 0o700); err != nil {
+	for _, d := range []string{"root", "sidecar", "certs"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
 			return nil, err
 		}
 	}
@@ -99,7 +129,7 @@ func startS3Server(binary string) (_ *s3Server, err error) {
 	if err != nil {
 		return nil, err
 	}
-	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	certFile, keyFile := filepath.Join(dir, "certs", "public.crt"), filepath.Join(dir, "certs", "private.key")
 	if err := errors.Join(os.WriteFile(certFile, cert, 0o600), os.WriteFile(keyFile, key, 0o600)); err != nil {
 		return nil, err
 	}
@@ -107,7 +137,7 @@ func startS3Server(binary string) (_ *s3Server, err error) {
 	s := &s3Server{accessKey: "kauri-access-" + rand.Text(), secretKey: "kauri-secret-" + rand.Text(), ca: ca}
 	// Another program can take the free port before the server does.
 	for range 3 {
-		if err = s.run(binary, root, sidecar, certFile, keyFile); err == nil {
+		if err = s.run(command, dir); err == nil {
 			kill := s.stop
 			s.stop = func() { kill(); os.RemoveAll(dir) }
 			return s, nil
@@ -116,7 +146,7 @@ func startS3Server(binary string) (_ *s3Server, err error) {
 	return nil, err
 }
 
-func (s *s3Server) run(binary, root, sidecar, certFile, keyFile string) error {
+func (s *s3Server) run(command s3Command, dir string) error {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -127,9 +157,7 @@ func (s *s3Server) run(binary, root, sidecar, certFile, keyFile string) error {
 	}
 
 	var output bytes.Buffer
-	cmd := exec.Command(binary, "--quiet", "--port", s.addr, "--cert", certFile, "--key", keyFile,
-		"posix", "--sidecar", sidecar, root)
-	cmd.Env = append(os.Environ(), "ROOT_ACCESS_KEY="+s.accessKey, "ROOT_SECRET_KEY="+s.secretKey)
+	cmd := command(s.addr, s.accessKey, s.secretKey, dir)
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		return err
@@ -165,12 +193,12 @@ func (s *s3Server) run(binary, root, sidecar, certFile, keyFile string) error {
 		}
 		select {
 		case <-exited:
-			return fmt.Errorf("%s exited: %s", binary, output.String())
+			return fmt.Errorf("%s exited: %s", cmd.Path, output.String())
 		case <-time.After(50 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
 			s.stop()
-			return fmt.Errorf("%s didn't answer: %w: %s", binary, err, output.String())
+			return fmt.Errorf("%s didn't answer: %w: %s", cmd.Path, err, output.String())
 		}
 	}
 }
@@ -284,6 +312,8 @@ type proxy struct {
 	cutAfter int64 // bytes still to pass towards the server, if above zero
 	rate     int64 // bytes per second towards the server, if above zero
 	conns    map[net.Conn]bool
+
+	line sync.Mutex // held while sending at a limited rate, which all share
 }
 
 type proxyMode int
@@ -370,7 +400,9 @@ func (p *proxy) pass(n int, toServer bool) bool {
 	mode, rate := p.mode, p.rate
 	p.mu.Unlock()
 	if toServer && rate > 0 {
+		p.line.Lock()
 		time.Sleep(time.Duration(n) * time.Second / time.Duration(rate))
+		p.line.Unlock()
 	}
 	if cut {
 		p.set(proxyCut)

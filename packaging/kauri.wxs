@@ -12,6 +12,14 @@
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/J-Stuff/Kauri" />
 
+    <!-- Any user can repair a program, and that must not stop a backup or restart
+         the computer. A repair replaces kauri.exe while the service uses it, and
+         ignores /norestart, so it has to be said here. -->
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <InstallExecuteSequence>
+      <StopServices Condition="NOT REINSTALL" />
+    </InstallExecuteSequence>
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Kauri">
         <!-- Settings, keys and backups aren't listed anywhere here, so

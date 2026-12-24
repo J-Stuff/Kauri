@@ -1,0 +1,228 @@
+name: Weekly
+
+# Checks that are too slow, or depend on too many other sites, for every pull
+# request. "Run workflow" on the Actions page starts them by hand.
+on:
+  schedule:
+    - cron: "41 4 * * 6"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/weekly.yml
+      - cmd/kauri/big_test.go
+      - internal/repo/long_test.go
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  KOPIA_URL: https://github.com/kopia/kopia/releases/download/v0.23.1
+
+jobs:
+  # CI tries the installers on Ubuntu and Red Hat Enterprise Linux 9.
+  distributions:
+    name: Installers (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian 12
+            image: docker.io/library/debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+            package: deb
+            setup: apt-get update && apt-get install --yes systemd curl
+          - name: Debian 13
+            image: docker.io/library/debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+            package: deb
+            setup: apt-get update && apt-get install --yes systemd curl
+          - name: Fedora 45
+            image: docker.io/library/fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+            package: rpm
+            setup: dnf --assumeyes install systemd /usr/bin/curl util-linux shadow-utils findutils tar
+          - name: AlmaLinux 10
+            image: docker.io/library/almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
+            package: rpm
+            setup: dnf --assumeyes install systemd /usr/bin/curl util-linux shadow-utils findutils tar
+          - name: openSUSE Leap 16.1
+            image: docker.io/opensuse/leap:16.1@sha256:d954357b01b3e6addb5d313478e21439b7b0900b2de402103d95a80ac4b5b771
+            package: rpm
+            setup: zypper --non-interactive install systemd curl util-linux shadow findutils tar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install go-licenses and nfpm
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+      - name: Build
+        run: |
+          packaging/build.sh 0.0.1 linux amd64
+          mv dist old
+          packaging/build.sh 0.0.2-weekly linux amd64
+      # These images have no systemd, which the service needs.
+      - name: Start a container
+        env:
+          IMAGE: ${{ matrix.image }}
+          SETUP: ${{ matrix.setup }}
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          cat > "$RUNNER_TEMP/image/Containerfile" <<EOF
+          FROM $IMAGE
+          RUN $SETUP
+          CMD ["/usr/lib/systemd/systemd"]
+          EOF
+          sudo podman build --tag kauri-test "$RUNNER_TEMP/image"
+          sudo podman run --detach --name kauri-test --privileged --systemd=always \
+            --volume "$PWD:/kauri:ro" kauri-test
+          # "degraded" is fine: a container can't run every unit.
+          for _ in $(seq 60); do
+            state=$(sudo podman exec kauri-test systemctl is-system-running || true)
+            echo "systemd: $state"
+            case "$state" in running | degraded) exit 0 ;; esac
+            sleep 1
+          done
+          sudo podman logs kauri-test
+          exit 1
+      - name: Try the package
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          sudo podman exec kauri-test cat /etc/os-release
+          sudo podman exec kauri-test bash -c \
+            "/kauri/packaging/test-install.sh /kauri/old/*.$PACKAGE /kauri/dist/*.$PACKAGE"
+      - name: Show the service's log
+        if: failure()
+        run: sudo podman exec kauri-test journalctl --no-pager --unit kauri
+
+  # The last MinIO that was released as a program. CI uses VersityGW.
+  minio:
+    name: S3 tests (MinIO)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Download the official Kopia and MinIO
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --remote-name \
+            "$KOPIA_URL/kopia-0.23.1-linux-x64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output minio \
+            https://github.com/minio/minio/releases/download/RELEASE.2025-09-07T16-13-09Z/minio.linux-amd64.RELEASE.2025-09-07T16-13-09Z
+          sha256sum --check --strict - <<'EOF'
+          416d0f84a3dbb321a8b2d8f0997b1a0a6e915babe79ee76fa6e4d2bd1e1c5178  kopia-0.23.1-linux-x64.tar.gz
+          7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f  minio
+          EOF
+          tar -xzf kopia-0.23.1-linux-x64.tar.gz
+          chmod +x minio
+          ./minio --version
+          {
+            echo "KAURI_STOCK_KOPIA=$RUNNER_TEMP/kopia-0.23.1-linux-x64/kopia"
+            echo "KAURI_TEST_MINIO=$RUNNER_TEMP/minio"
+          } >> "$GITHUB_ENV"
+      - name: go test
+        run: |
+          go test -race -timeout 30m -count=1 -v ./internal/repo \
+            -run '^(TestS3|TestStockKopiaRestoresKauriBackupFromS3$)' | tee "$RUNNER_TEMP/test.log"
+          if grep -e '--- SKIP' "$RUNNER_TEMP/test.log"; then exit 1; fi
+          grep -q -e '--- PASS: TestStockKopiaRestoresKauriBackupFromS3' "$RUNNER_TEMP/test.log"
+
+  big:
+    name: Big backup (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: kopia-0.23.1-linux-x64.tar.gz
+            sha256: 416d0f84a3dbb321a8b2d8f0997b1a0a6e915babe79ee76fa6e4d2bd1e1c5178
+            binary: kopia-0.23.1-linux-x64/kopia
+          - os: windows-latest
+            archive: kopia-0.23.1-windows-x64.zip
+            sha256: f0369d9657dbe47a1b8b6ff4e308c5958a4813b405d4e32ae9d81b3f2b3d8251
+            binary: kopia-0.23.1-windows-x64/kopia.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Download the official Kopia
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          SHA256: ${{ matrix.sha256 }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --remote-name "$KOPIA_URL/$ARCHIVE"
+          echo "$SHA256  $ARCHIVE" | sha256sum --check --strict -
+          case "$ARCHIVE" in
+            *.zip) 7z x -y "$ARCHIVE" > /dev/null ;; # the Windows runner has no unzip
+            *) tar -xzf "$ARCHIVE" ;;
+          esac
+          echo "KAURI_STOCK_KOPIA=$RUNNER_TEMP/$BINARY" >> "$GITHUB_ENV"
+      # The test needs about 11 GB.
+      - name: Back up 100,000 small files and one of over 4 GB
+        env:
+          KAURI_TEST_BIG: "100000"
+          # The usual folder can be in memory, or on a smaller disk.
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          df -h
+          go test -timeout 140m -count=1 -v ./cmd/kauri -run '^TestBigBackup$' | tee "$RUNNER_TEMP/test.log"
+          sed -n 's/.*RESULT /- /p' "$RUNNER_TEMP/test.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -q -e '--- PASS: TestBigBackup' "$RUNNER_TEMP/test.log"
+
+  # Kopia saves a checkpoint after 45 minutes, so nothing shorter tests that.
+  long:
+    name: Long backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Download VersityGW
+        env:
+          FOLDER: versitygw_v1.12.0_Linux_x86_64
+          SHA256: 15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --remote-name \
+            "https://github.com/versity/versitygw/releases/download/v1.12.0/$FOLDER.tar.gz"
+          echo "$SHA256  $FOLDER.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$FOLDER.tar.gz"
+          echo "KAURI_TEST_VERSITYGW=$RUNNER_TEMP/$FOLDER/versitygw" >> "$GITHUB_ENV"
+      # The test needs about 9 GB.
+      - name: Back up over a slow line for more than 45 minutes
+        env:
+          KAURI_TEST_LONG: 45m
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          go test -timeout 140m -count=1 -v ./internal/repo -run '^TestLongBackup$' | tee "$RUNNER_TEMP/test.log"
+          grep -q -e '--- PASS: TestLongBackup ' "$RUNNER_TEMP/test.log"

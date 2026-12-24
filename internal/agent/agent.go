@@ -10,8 +10,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -121,6 +123,10 @@ type Result struct {
 	Problems     []repo.Problem `json:"problems,omitempty"`
 	Error        string         `json:"error,omitempty"`
 
+	// See repo.Backup.
+	FilesBefore int       `json:"filesBefore,omitempty"`
+	Before      time.Time `json:"before,omitzero"`
+
 	// Snapshot is the kind of snapshot the files came from: btrfs, lvm, zfs or
 	// vss. If it's empty, they were read while programs could change them.
 	Snapshot string `json:"snapshot,omitempty"`
@@ -149,8 +155,9 @@ type Agent struct {
 	// hours for a backup to finish before getting a file back.
 	backing, restoring turn
 
-	logins  logins
-	volumes volumes
+	logins       logins
+	volumes      volumes
+	checkOverlap func(sources []string, t Target) error
 
 	takeSnapshot   func(ctx context.Context, folder string) (*volume.Snapshot, error)
 	cleanSnapshots func(context.Context) error
@@ -180,7 +187,9 @@ func New(dir string) (*Agent, error) {
 		wake:      make(chan struct{}, 1),
 		logins:    newLogins(),
 		volumes:   volumes{volume.Identify, volume.Place.Find, volume.OnSystemVolume},
-		state:     s,
+
+		checkOverlap: checkOverlap,
+		state:        s,
 	}
 	snapshots := filepath.Join(dir, "snapshots")
 	a.cleanSnapshots = func(ctx context.Context) error { return volume.CleanSnapshots(ctx, snapshots) }
@@ -309,6 +318,11 @@ func (a *Agent) addRepository(r Repository, sec secrets, prepare func() (id stri
 	if a.Status().repository(r.Name) != nil {
 		return fmt.Errorf("there is already a repository named %q", r.Name)
 	}
+	// It may be the only copy of the key, left when the settings were lost.
+	if _, err := os.Lstat(secretsPath(a.dir, r.Name)); !errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(err, fmt.Errorf("%s holds the key of an earlier repository with this name. "+
+			"Use another name, or move the file away", secretsPath(a.dir, r.Name)))
+	}
 	if err := saveSecrets(a.dir, r.Name, sec); err != nil {
 		return err
 	}
@@ -338,12 +352,22 @@ func (a *Agent) addRepository(r Repository, sec secrets, prepare func() (id stri
 }
 
 // ForgetRepository removes a repository and its key from this computer. It
-// doesn't touch the backups.
-func (a *Agent) ForgetRepository(name string) error {
+// doesn't touch the backups, but without the recovery kit nobody can read them
+// any more.
+func (a *Agent) ForgetRepository(ctx context.Context, name string) error {
+	// A new repository with this name has to wait, or it would lose its key.
+	if err := a.backing.take(ctx); err != nil {
+		return err
+	}
+	defer a.backing.release()
+
+	id := ""
 	err := a.update(func(s *state) error {
-		if s.repository(name) == nil {
+		r := s.repository(name)
+		if r == nil {
 			return fmt.Errorf("repository %q: %w", name, ErrNotFound)
 		}
+		id = r.ID
 		for _, j := range s.Jobs {
 			if j.Repository == name {
 				return fmt.Errorf("job %q still uses repository %q", j.Name, name)
@@ -355,7 +379,13 @@ func (a *Agent) ForgetRepository(name string) error {
 	if err != nil {
 		return err
 	}
-	return deleteSecrets(a.dir, name)
+	err = deleteSecrets(a.dir, name)
+	for _, use := range []string{"backup", "restore"} {
+		for _, kind := range []string{".config", ".config.mlock", ".cache"} {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(a.dir, "cache", use, id+kind)))
+		}
+	}
+	return err
 }
 
 // checkExclude also refuses a full path to something in a source. Patterns start
@@ -408,6 +438,13 @@ func (a *Agent) SetJob(j Job) error {
 	if err := j.Keep.Check(); err != nil {
 		return err
 	}
+	// This can take for ever if a server doesn't answer, so not while the state is
+	// locked. A file share has to wait until the job runs and has logged in.
+	if r := a.Status().repository(j.Repository); r != nil && a.logins.share(r.Target.Path) == "" {
+		if err := a.checkOverlap(j.Sources, r.Target); err != nil {
+			return err
+		}
+	}
 	return a.update(func(s *state) error {
 		r := s.repository(j.Repository)
 		if r == nil {
@@ -416,22 +453,25 @@ func (a *Agent) SetJob(j Job) error {
 		if r.ConfirmGroup != 0 {
 			return fmt.Errorf("repository %q: %w", r.Name, ErrNotConfirmed)
 		}
-		// A file share has to wait until the job runs and has logged in.
-		if a.logins.share(r.Target.Path) == "" {
-			if err := checkOverlap(j.Sources, r.Target); err != nil {
-				return err
-			}
-		}
 		// Backups are deleted by folder, not by job, so one job's rules would
-		// delete the other's backups.
+		// delete the other's backups. With the same rules but other excludes,
+		// the backups that leave files out would replace the full ones.
 		for _, other := range s.Jobs {
-			if other.Name == j.Name || other.Repository != j.Repository || other.Keep == j.Keep {
+			if other.Name == j.Name || other.Repository != j.Repository {
+				continue
+			}
+			clash := ""
+			if other.Keep != j.Keep {
+				clash = fmt.Sprintf("keeps different backups (%s)", other.Keep)
+			} else if j.Keep != (repo.Retention{}) && !slices.Equal(other.Exclude, j.Exclude) {
+				clash = "leaves out different files, and each job would delete the other's backups"
+			}
+			if clash == "" {
 				continue
 			}
 			for _, source := range j.Sources {
 				if slices.Contains(other.Sources, source) {
-					return fmt.Errorf("job %q also backs up %s to %q, but keeps different backups (%s)",
-						other.Name, source, j.Repository, other.Keep)
+					return fmt.Errorf("job %q also backs up %s to %q, but %s", other.Name, source, j.Repository, clash)
 				}
 			}
 		}
@@ -542,7 +582,7 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		return err
 	}
 	// Links and mounts may have changed since the job was saved.
-	if err := checkOverlap(sources, r.Target); err != nil {
+	if err := a.checkOverlap(sources, r.Target); err != nil {
 		return err
 	}
 	opened, err := a.open(ctx, r, sec, "backup")

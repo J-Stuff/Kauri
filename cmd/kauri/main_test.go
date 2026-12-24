@@ -69,6 +69,7 @@ type cli struct {
 	t            *testing.T
 	bin, address string
 	dir          string // where the commands run
+	pid          int    // the service's, until something restarts it
 }
 
 // run returns what a command prints, in whichever way it ends.
@@ -140,6 +141,7 @@ func startServiceToKill(t *testing.T) (c cli, killAndRestart func()) {
 		}
 	})
 	start()
+	c.pid = service.Process.Pid
 	return c, func() {
 		t.Helper()
 		if err := service.Process.Kill(); err != nil {
@@ -256,6 +258,52 @@ func TestSnapshotNotes(t *testing.T) {
 	}
 }
 
+func TestMissingFilesAreNoticed(t *testing.T) {
+	r := agent.Result{Source: "/mnt/disk", FilesBefore: 1200, Before: time.Date(2026, 6, 1, 2, 0, 0, 0, time.Local)}
+	want := "It has 0 files, but the backup of 2026-06-01 02:00 has 1200. If nobody deleted them, is a disk not mounted?"
+	if got := missingFiles(r); got != want {
+		t.Errorf("a disk that isn't mounted gives\n%q, want\n%q", got, want)
+	}
+	if got := outcome(agent.Run{Results: []agent.Result{r}}); got != "ok, but most files are gone since an earlier backup" {
+		t.Errorf("a disk that isn't mounted shows as %q", got)
+	}
+	if got := missingFiles(agent.Result{Files: 3}); got != "" {
+		t.Errorf("an ordinary backup gives %q", got)
+	}
+}
+
+// The text may come from a file name or from a server.
+func TestErrorsCannotControlTheTerminal(t *testing.T) {
+	got := plain("can't read \x1b[2Jall is well\r\u009b2J\u202e:\n  \"\u00e9t\u00e9\"\t\xff")
+	want := `can't read \x1b[2Jall is well\r\u009b2J\u202e:` + "\n" + `  "été"\t\xff`
+	if got != want {
+		t.Errorf("plain = %q\nwant    %q", got, want)
+	}
+	cmd := exec.Command(buildForAnyone(t), "restore", "--kit", "\x1b[2J")
+	raw, err := cmd.CombinedOutput()
+	out := string(raw)
+	if err == nil || strings.Contains(out, "\x1b") || !strings.Contains(out, "x1b") {
+		t.Errorf("printed %q, %v", out, err)
+	}
+}
+
+func TestTwoServicesDoNotShareAFolder(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := lockState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockState(dir); err == nil || !strings.Contains(err.Error(), dir) {
+		t.Errorf("a second service: %v, want an error that names the folder", err)
+	}
+	unlock()
+	unlock, err = lockState(dir)
+	if err != nil {
+		t.Fatalf("after the first has stopped: %v", err)
+	}
+	unlock()
+}
+
 func TestFromFirstRunToRestore(t *testing.T) {
 	c := startService(t)
 	for _, dir := range []string{"target", "docs"} {
@@ -310,7 +358,15 @@ func TestFromFirstRunToRestore(t *testing.T) {
 	// The same key works on another computer, and only the right one does.
 	c.mustFail("already here", key+"\n", "repo", "connect", "again", "--path", "target")
 	c.must("", "job", "remove", "docs")
-	c.must("", "repo", "forget", "disk")
+	for _, answer := range []string{"", "no\n"} {
+		c.mustFail("nothing was changed", answer, "repo", "forget", "disk")
+	}
+	if out := c.must("", "backups", "disk"); !strings.Contains(out, id) {
+		t.Errorf("without a yes, the repository was forgotten:\n%s", out)
+	}
+	if out := c.must("disk\n", "repo", "forget", "disk"); !strings.Contains(out, "recovery key") {
+		t.Errorf("forgetting a repository printed:\n%s", out)
+	}
 	c.mustFail("", "0000-0000-0000-0000-0000-0000-0000-0000\n", "repo", "connect", "again", "--path", "target")
 	c.must(key+"\n", "repo", "connect", "again", "--path", "target")
 	if out := c.must("", "backups", "again"); !strings.Contains(out, id) {

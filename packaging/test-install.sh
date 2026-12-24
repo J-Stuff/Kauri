@@ -19,7 +19,8 @@ case "$new" in
     remove() { dpkg -r kauri; }
     ;;
   *.rpm)
-    install() { rpm -U "$1"; }
+    # Fedora 45 and later refuse unsigned packages without --nosignature.
+    install() { rpm -U --nosignature "$1"; }
     remove() { rpm -e kauri; }
     ;;
   *.msi)
@@ -69,7 +70,10 @@ step "Back up"
 grep -oE '([0-9A-Z]{4}-){7}[0-9A-Z]{4}' kit.txt | tr - '\n' > groups.txt
 "$kauri" repo confirm disk < groups.txt
 "$kauri" job set docs --repo disk --source docs
-"$kauri" backup docs
+"$kauri" backup docs | tee backup.txt
+if [[ "$new" = *.msi ]]; then
+  grep -F "Read from a snapshot (vss)" backup.txt || fail "the backup didn't use a shadow copy"
+fi
 first=$("$kauri" backups disk | grep -oE '\b[0-9a-f]{32}\b' | head -n 1)
 
 step "Upgrade"
@@ -147,7 +151,7 @@ wait_until_ready
 if [ -d /run/systemd/system ]; then
   step "Upgrade a service that was turned off"
   systemctl disable --now kauri
-  if [[ "$new" = *.rpm ]]; then rpm -U --replacepkgs "$new"; else install "$new"; fi
+  if [[ "$new" = *.rpm ]]; then rpm -U --nosignature --replacepkgs "$new"; else install "$new"; fi
   ! systemctl is-enabled kauri || fail "the upgrade turned the service back on"
   ! systemctl is-active kauri || fail "the upgrade started the service"
 fi

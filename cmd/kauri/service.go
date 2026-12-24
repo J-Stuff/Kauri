@@ -6,8 +6,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
@@ -29,10 +33,23 @@ func serviceRun(args []string) error {
 	return runService(func(ctx context.Context, ready func()) error { return serve(ctx, *dir, o.address, ready) })
 }
 
+// lockState keeps a second service, at another address, out of the state folder.
+// The system drops the lock when the program ends, however that happens.
+func lockState(dir string) (unlock func(), err error) {
+	l := flock.New(filepath.Join(dir, "lock"), flock.SetPermissions(0o600))
+	locked, err := l.TryLock()
+	if err != nil {
+		return nil, fmt.Errorf("locking the state folder: %w", err)
+	}
+	if !locked {
+		return nil, fmt.Errorf("another service is already using %s", dir)
+	}
+	return func() { l.Close() }, nil //nolint:errcheck // the program is about to end
+}
+
 // serve runs jobs and answers the command line until ctx is done. It calls ready
 // once nothing is left that could stop it from starting.
 func serve(ctx context.Context, dir, address string, ready func()) error {
-	// First, so that two services never share a state folder by mistake.
 	l, err := api.Listen(address)
 	if err != nil {
 		return err
@@ -41,6 +58,11 @@ func serve(ctx context.Context, dir, address string, ready func()) error {
 	if err := privatedir.Make(dir); err != nil {
 		return err
 	}
+	unlock, err := lockState(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	a, err := agent.New(dir)
 	if err != nil {
 		return err

@@ -14,10 +14,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,8 +34,6 @@ import (
 	"github.com/kopia/kopia/repo/manifest"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
-	"github.com/kopia/kopia/snapshot/restore"
-	"github.com/kopia/kopia/snapshot/snapshotfs"
 	"github.com/kopia/kopia/snapshot/upload"
 )
 
@@ -104,6 +102,12 @@ type Backup struct {
 	// describes the first few of them.
 	ProblemCount int
 	Problems     []Problem
+
+	// FilesBefore and Before are the number of files and the start of the last
+	// backup with more than twice as many files as this one, if there is one from
+	// the last 30 days, or ever if this one is empty. Only Backup sets them.
+	FilesBefore int
+	Before      time.Time
 
 	// Live lists the full paths of the folders that were read without the snapshot, because it
 	// doesn't have them. Only Backup sets it.
@@ -216,10 +220,22 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	}
 	configFile := filepath.Join(stateDir, id+".config")
 	// This file will hold the storage credentials. Kopia makes a new one that
-	// only its owner can read, but would copy the permissions of an old one.
-	if err := os.Remove(configFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// only its owner can read, but would copy the permissions of an old one. It
+	// only needs the file until the repository is open.
+	remove := func() error {
+		if err := os.Remove(configFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := remove(); err != nil {
 		return nil, "", err
 	}
+	defer func() {
+		if err := remove(); err != nil {
+			slog.Warn("a file with the storage credentials couldn't be deleted", "error", err)
+		}
+	}()
 	cache := content.CachingOptions{
 		CacheDirectory:         filepath.Join(stateDir, id+".cache"),
 		ContentCacheSizeBytes:  100 << 20,
@@ -292,12 +308,19 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	}
 	si := snapshot.SourceInfo{Host: r.host, UserName: userName, Path: source}
 
-	var man *snapshot.Manifest
+	var man, fuller *snapshot.Manifest
 	write := func(ctx context.Context, w kopia.RepositoryWriter) error {
 		previous, err := snapshot.FindPreviousManifests(ctx, w, si, nil)
 		if err != nil {
 			return err
 		}
+		// Kopia doesn't read a file again if its size and times are as they were.
+		// Some programs change a file without changing those, so the first backup
+		// of each month reads every file.
+		month := func(t time.Time) string { return t.UTC().Format("2006-01") }
+		previous = slices.DeleteFunc(previous, func(m *snapshot.Manifest) bool {
+			return month(m.StartTime.ToTime()) != month(w.Time())
+		})
 		u := upload.NewUploader(keepBackups{w})
 		u.CheckpointInterval = checkpointInterval
 		defer context.AfterFunc(ctx, u.Cancel)()
@@ -321,6 +344,11 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 					ErrSnapshotFailed, strings.Join(live.paths(source), ", "))
 			}
 		}
+		all, err := snapshot.ListSnapshots(ctx, w, si)
+		if err != nil {
+			return err
+		}
+		fuller = lastFuller(newestFirst(all, w.Time()), toBackup(man).Files, w.Time())
 		_, err = snapshot.SaveSnapshot(ctx, w, man)
 		return err
 	}
@@ -332,6 +360,10 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	}
 	b := toBackup(man)
 	b.Live = live.paths(source)
+	if fuller != nil {
+		f := toBackup(fuller)
+		b.FilesBefore, b.Before = f.Files, f.Start
+	}
 	return b, nil
 }
 
@@ -360,7 +392,8 @@ func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
 }
 
 // Restore writes a backup's contents into the folder dest, creating it if
-// needed. It refuses a folder inside the repository.
+// needed. It refuses a folder inside the repository. If something in the backup
+// can't be restored it goes on with the rest, and then returns a *NotRestored.
 func (r *Repo) Restore(ctx context.Context, id, dest string, opt RestoreOptions) error {
 	return r.watch.run(ctx, func(ctx context.Context) error { return r.restore(ctx, id, dest, opt) })
 }
@@ -385,21 +418,7 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 		return fmt.Errorf("%w: %s", ErrDestinationNotEmpty, dest)
 	}
 
-	root, err := snapshotfs.SnapshotRoot(r.rep, man)
-	if err != nil {
-		return err
-	}
-	out := newOutput(dest, len(entries) == 0, opt)
-	if err := out.Init(ctx); err != nil {
-		return err
-	}
-	if _, err := restore.Entry(ctx, r.rep, newFolderTimes(wholeFiles{out, dest}, r.rep, man.RootEntry), root, restore.Options{
-		// Zero would write placeholders instead of files, and report success.
-		RestoreDirEntryAtDepth: math.MaxInt32,
-	}); err != nil {
-		return fmt.Errorf("restoring to %s: %w", dest, err)
-	}
-	return ctx.Err()
+	return r.restoreTo(ctx, man.RootEntry, dest, len(entries) == 0)
 }
 
 func (cfg Config) check() error {
@@ -476,6 +495,10 @@ func repositoryID(ctx context.Context, cfg Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return parseID(data)
+}
+
+func parseID(data []byte) (string, error) {
 	f, err := format.ParseKopiaRepositoryJSON(data)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrNotARepository, err)
@@ -493,12 +516,20 @@ func readFormat(ctx context.Context, cfg Config) ([]byte, error) {
 	if cfg.S3 != nil {
 		return readS3Format(ctx, cfg.S3)
 	}
-	if _, err := os.Stat(cfg.Path); errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
-	}
-	data, err := os.ReadFile(filepath.Join(cfg.Path, format.KopiaRepositoryBlobID+".f"))
+	root, err := os.OpenRoot(cfg.Path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrNotARepository, cfg.Path)
+		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
+	} else if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return readFolderFormat(root)
+}
+
+func readFolderFormat(root *os.Root) ([]byte, error) {
+	data, err := root.ReadFile(format.KopiaRepositoryBlobID + ".f")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNotARepository, root.Name())
 	}
 	return data, err
 }

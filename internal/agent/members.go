@@ -63,6 +63,7 @@ func (a *Agent) Overview() Overview {
 			v.Failed, v.Warned, v.Offline = l.Error != "", l.Warning != "", l.Offline
 			for _, r := range l.Results {
 				v.Problems += r.ProblemCount
+				v.Warned = v.Warned || r.FilesBefore > 0
 			}
 		}
 		o.Jobs = append(o.Jobs, v)

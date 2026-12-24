@@ -91,4 +91,13 @@ func TestScheduleDue(t *testing.T) {
 			}
 		})
 	}
+	t.Run("made while the clock was ahead", func(t *testing.T) {
+		s, err := ParseSchedule("daily 02:00")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.due(at("2030-01-01 00:00"), time.Time{}, false, at("2026-06-11 12:00")) {
+			t.Error("the job won't run until 2030")
+		}
+	})
 }

@@ -226,7 +226,9 @@ func TestOverviewLeavesOutWhatOthersShouldNotSee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{filepath.Base(target), "love-letter", "/home/a", "careful"} {
+	// Not the folder's own name: 002 can be part of a time.
+	place := filepath.Base(filepath.Dir(target))
+	for _, private := range []string{place, "love-letter", "/home/a", "careful"} {
 		if strings.Contains(string(text), private) {
 			t.Errorf("the overview has %q: %s", private, text)
 		}

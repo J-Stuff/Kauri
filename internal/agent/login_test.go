@@ -112,7 +112,7 @@ func TestFileShare(t *testing.T) {
 	if err := a.RemoveJob("docs"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ForgetRepository("nas"); err != nil {
+	if err := a.ForgetRepository(context.Background(), "nas"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.ConnectRepository(ctx, "nas", s.target(), rightLogin, key); err != nil {

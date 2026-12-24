@@ -85,7 +85,7 @@ func newMux(a *agent.Agent) *http.ServeMux {
 	handle(mux, ConnectRepository, func(ctx context.Context, r NewRepository) (None, error) {
 		return None{}, a.ConnectRepository(ctx, r.Name, r.Target, r.Credentials, r.RecoveryKey)
 	})
-	handle(mux, ForgetRepository, func(_ context.Context, r Name) (None, error) { return None{}, a.ForgetRepository(r.Name) })
+	handle(mux, ForgetRepository, func(ctx context.Context, r Name) (None, error) { return None{}, a.ForgetRepository(ctx, r.Name) })
 	handle(mux, RecoveryKit, func(_ context.Context, r Name) (agent.Kit, error) { return a.RecoveryKit(r.Name) })
 	handle(mux, ListBackups, func(ctx context.Context, r Name) ([]repo.Backup, error) { return a.Backups(ctx, r.Name) })
 	handle(mux, Restore, func(ctx context.Context, r RestoreRequest) (None, error) {

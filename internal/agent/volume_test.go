@@ -83,6 +83,7 @@ func usbJob(t *testing.T) (*Agent, *usb) {
 }
 
 func TestDiskWithAnotherDriveLetter(t *testing.T) {
+	t.Parallel()
 	a, u := usbJob(t)
 	if _, err := a.RunJob(context.Background(), "j"); err != nil {
 		t.Fatal(err)
@@ -101,8 +102,10 @@ func TestDiskWithAnotherDriveLetter(t *testing.T) {
 }
 
 func TestUnpluggedDiskSkipsTheJobUntilItIsBack(t *testing.T) {
+	t.Parallel()
 	for _, left := range []string{"nothing", "an empty folder", "another repository"} {
 		t.Run(left, func(t *testing.T) {
+			t.Parallel()
 			a, u := usbJob(t)
 			now := time.Now().Round(0)
 			a.now = func() time.Time { return now }
@@ -258,6 +261,7 @@ func listFiles(t *testing.T, dir string) (list []string) {
 // A disk that was still there under its old name, such as one that a file system
 // check gave a new ID, or that the system mounts when it's first used.
 func TestRepositoryAtItsOldPlaceIsEnough(t *testing.T) {
+	t.Parallel()
 	a, _ := usbJob(t)
 	a.volumes.find = func(volume.Place) (string, error) { return "", volume.ErrOffline }
 	if _, err := a.RunJob(context.Background(), "j"); err != nil {
@@ -267,6 +271,7 @@ func TestRepositoryAtItsOldPlaceIsEnough(t *testing.T) {
 
 // The first beta didn't save which disk a repository is on.
 func TestLearnsTheDiskOfAnOlderRepository(t *testing.T) {
+	t.Parallel()
 	a, u := usbJob(t)
 	if err := a.update(func(s *state) error { s.Repositories[0].Place = volume.Place{}; return nil }); err != nil {
 		t.Fatal(err)
@@ -283,6 +288,7 @@ func TestLearnsTheDiskOfAnOlderRepository(t *testing.T) {
 
 // The disk is there but its repository isn't: that needs someone's attention.
 func TestMissingRepositoryOnAConnectedDiskIsAFailure(t *testing.T) {
+	t.Parallel()
 	a, u := usbJob(t)
 	if err := os.Rename(filepath.Join(u.drive, "kauri"), filepath.Join(u.drive, "moved")); err != nil {
 		t.Fatal(err)
@@ -294,6 +300,7 @@ func TestMissingRepositoryOnAConnectedDiskIsAFailure(t *testing.T) {
 }
 
 func TestWarnsAboutTheSystemDisk(t *testing.T) {
+	t.Parallel()
 	a := newAgent(t, t.TempDir())
 	plugIn(t, a)
 	for _, onSystem := range []bool{false, true} {
@@ -311,6 +318,7 @@ func TestWarnsAboutTheSystemDisk(t *testing.T) {
 
 // Windows and udev can take a moment to say what a new disk is.
 func TestKeepsTheDiskThatItCannotIdentify(t *testing.T) {
+	t.Parallel()
 	a, u := usbJob(t)
 	identify := a.volumes.identify
 	a.volumes.identify = func(string) (volume.Place, error) { return volume.Place{}, errors.New("not now") }

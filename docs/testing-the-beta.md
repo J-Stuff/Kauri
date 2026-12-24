@@ -17,9 +17,18 @@ anyway**. If you'd rather not, stop here: that's a sensible choice for unsigned
 software. Then open a new prompt with **Run as administrator** and use it for the
 commands below.
 
+On Windows 11, **Smart App Control** may block Kauri completely, without a way to
+allow only this program. To see whether it is on, open **Windows Security**, then
+**App & browser control**. If it is on, test on another computer: don't turn it
+off for Kauri.
+
 **Debian or Ubuntu:** `sudo apt install ./kauri_VERSION_amd64.deb`
 
 **Fedora, Red Hat or similar:** `sudo dnf install ./kauri-VERSION.x86_64.rpm`
+
+Fedora 45 and later may refuse the package because it isn't signed. If you accept
+that, install it with `sudo rpm -U --nosignature ./kauri-VERSION.x86_64.rpm`. This
+skips the signature check for this one package only.
 
 `kauri status` shows whether the service is running. On Linux, put `sudo` in front
 of every `kauri` command.
@@ -78,6 +87,9 @@ Use **Installed apps** on Windows, `sudo apt remove kauri`, or
 `sudo dnf remove kauri`. Your backups stay where they are. So do Kauri's settings
 and keys, in `C:\ProgramData\Kauri` or `/var/lib/kauri`. Before you delete that
 folder, make sure that you still have your recovery kits.
+
+On Windows, installing a newer version turns the Kauri service on again if you had
+disabled it.
 
 ## Reporting a problem
 
