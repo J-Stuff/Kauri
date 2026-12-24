@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -104,6 +105,7 @@ func ReadPlaceholders(dir string) (files []string, err error) {
 		return fs.ErrUnknown
 	}
 	err = read(dir, "")
+	slices.Sort(files) // a folder is listed in no fixed order
 	return files, err
 }
 
@@ -117,4 +119,24 @@ func OpenSource(path string, live bool) (f io.ReadCloser, changed func() bool, e
 	in := new(reading)
 	f, err = in.entry(e, "f", live).(fs.File).Open(context.Background())
 	return f, func() bool { return len(in.changed) > 0 }, err
+}
+
+type renamed struct {
+	fs.Entry
+	name string
+}
+
+func (e renamed) Name() string { return e.name }
+
+// ProblemWithName returns why a file with this name would be left out of a backup.
+// Not every system can make a file with such a name.
+func ProblemWithName(path, name string) error {
+	e, err := localfs.NewEntry(path)
+	if err != nil {
+		return err
+	}
+	if e, ok := new(reading).entry(renamed{e, name}, name, true).(fs.ErrorEntry); ok {
+		return e.ErrorInfo()
+	}
+	return nil
 }

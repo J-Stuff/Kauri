@@ -248,3 +248,18 @@ func TestSourceWithANameThatKopiaReserves(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+// The backup format would silently replace the bytes that aren't UTF-8.
+func TestNamesThatAreNotUTF8AreAProblem(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "sub", "f"), nil)
+	for _, path := range []string{filepath.Join(dir, "sub"), filepath.Join(dir, "sub", "f")} {
+		if err := repo.ProblemWithName(path, "a\xff"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+			t.Errorf("a name that isn't UTF-8 gave %v", err)
+		}
+	}
+	if err := repo.ProblemWithName(dir, "Köln 京"); err != nil {
+		t.Errorf("a good name gave %v", err)
+	}
+}

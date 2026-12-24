@@ -15,7 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
+	"unicode/utf8"
 
 	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/fs/localfs"
@@ -30,6 +30,7 @@ const firstFew = 10
 var (
 	errOnlineOnly = errors.New("it is only online: a cloud service has it, but this computer doesn't")
 	errReserved   = errors.New("can't back up names that end in " + localfs.ShallowEntrySuffix + ", which the backup format uses itself")
+	errNotUTF8    = errors.New("can't back up this name: it isn't valid UTF-8, so a restore would give it another name")
 )
 
 // reading takes note of what happens while the files of one backup are read.
@@ -95,8 +96,8 @@ func openDir(dir string, in *reading, live bool) (fs.Directory, error) {
 	switch e := in.entry(e, "", live).(type) {
 	case fs.Directory:
 		return e, nil
-	case reserved:
-		return nil, fmt.Errorf("%s: %w", dir, errReserved)
+	case missing:
+		return nil, fmt.Errorf("%s: %w", dir, e.err)
 	}
 	return nil, err
 }
@@ -105,7 +106,10 @@ func openDir(dir string, in *reading, live bool) (fs.Directory, error) {
 // rel is its path from the source folder on.
 func (r *reading) entry(e fs.Entry, rel string, live bool) fs.Entry {
 	if isReserved(e) {
-		return reserved{e}
+		return missing{reserved{e}, errReserved}
+	}
+	if !utf8.ValidString(e.Name()) {
+		return missing{e, errNotUTF8}
 	}
 	switch e := localPlaceholder(e).(type) {
 	case fs.Directory:
@@ -121,8 +125,7 @@ func (r *reading) entry(e fs.Entry, rel string, live bool) fs.Entry {
 // own. Kopia cuts that off, and takes the contents for its own too.
 type reserved struct{ fs.Entry }
 
-func (e reserved) Name() string   { return e.Entry.Name() + localfs.ShallowEntrySuffix }
-func (reserved) ErrorInfo() error { return errReserved }
+func (e reserved) Name() string { return e.Entry.Name() + localfs.ShallowEntrySuffix }
 
 func isReserved(e fs.Entry) bool {
 	switch e.(type) {
@@ -163,6 +166,13 @@ func (d sourceDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
 	if a, err := attributesOf(d.LocalFilesystemPath()); err == nil && a.onlineOnly(true) {
 		return nil, errOnlineOnly
 	}
+	if d.live {
+		dir, err := openLive(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		return childIterator{&listing{dir: dir}, d.child}, nil
+	}
 	it, err := d.Directory.Iterate(ctx)
 	if err != nil {
 		return nil, err
@@ -187,18 +197,29 @@ func (f sourceFile) Open(ctx context.Context) (fs.Reader, error) {
 	if a.onlineOnly(false) {
 		return nil, errOnlineOnly
 	}
-	r, err := f.File.Open(ctx)
-	if err != nil || !f.live {
-		return r, err
+	if !f.live {
+		return f.File.Open(ctx)
 	}
-	return &liveReader{Reader: r, file: f}, nil
+	opened, err := openLive(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	return &liveReader{Reader: sourceReader{opened, f}, opened: opened, file: f}, nil
 }
+
+type sourceReader struct {
+	*os.File
+	entry fs.Entry
+}
+
+func (r sourceReader) Entry() (fs.Entry, error) { return r.entry, nil }
 
 // liveReader checks at the end whether the file is still as it was when the
 // backup came across it. Kopia opens a big file several times, so its parts have
 // to match each other too.
 type liveReader struct {
 	fs.Reader
+	opened *os.File
 	file   sourceFile
 	failed bool
 }
@@ -211,7 +232,7 @@ func (r *liveReader) Read(p []byte) (int, error) {
 
 func (r *liveReader) Close() error {
 	if !r.failed { // or else it's left out
-		now, err := r.Entry()
+		now, err := r.opened.Stat()
 		if err != nil || now.Size() != r.file.Size() || !now.ModTime().Equal(r.file.ModTime()) {
 			r.file.in.hasChanged(r.file.rel)
 		}
@@ -246,29 +267,8 @@ func (f placeholderFile) Open(context.Context) (fs.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return placeholderReader{r, f}, nil
+	return sourceReader{r, f}, nil
 }
-
-type placeholderReader struct {
-	*os.File
-	file fs.Entry
-}
-
-func (r placeholderReader) Entry() (fs.Entry, error) {
-	now, err := r.Stat()
-	if err != nil {
-		return nil, err
-	}
-	return entryNow{r.file, now}, nil
-}
-
-type entryNow struct {
-	fs.Entry
-	now os.FileInfo
-}
-
-func (e entryNow) Size() int64        { return e.now.Size() }
-func (e entryNow) ModTime() time.Time { return e.now.ModTime() }
 
 type placeholderDir struct{ fs.Entry }
 
@@ -285,20 +285,41 @@ func (d placeholderDir) Child(_ context.Context, name string) (fs.Entry, error) 
 }
 
 func (d placeholderDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
-	list, err := os.ReadDir(d.LocalFilesystemPath())
+	dir, err := os.Open(d.LocalFilesystemPath())
 	if err != nil {
 		return nil, err
 	}
-	var entries []fs.Entry
-	for _, found := range list {
-		e, err := d.Child(ctx, found.Name())
-		if errors.Is(err, fs.ErrEntryNotFound) {
+	return &listing{dir: dir}, nil
+}
+
+// listing lists an open folder.
+type listing struct {
+	dir  *os.File
+	next []os.DirEntry
+}
+
+func (l *listing) Next(context.Context) (fs.Entry, error) {
+	for {
+		if len(l.next) == 0 {
+			var err error
+			if l.next, err = l.dir.ReadDir(100); len(l.next) == 0 {
+				if errors.Is(err, io.EOF) {
+					err = nil
+				}
+				return nil, err
+			}
+		}
+		found := l.next[0]
+		l.next = l.next[1:]
+		e, err := localfs.NewEntry(filepath.Join(l.dir.Name(), found.Name()))
+		if errors.Is(err, iofs.ErrNotExist) {
 			continue // deleted meanwhile
 		}
 		if err != nil {
 			e = missing{virtualfs.NewStaticDirectory(found.Name(), nil), err}
 		}
-		entries = append(entries, e)
+		return e, nil
 	}
-	return fs.StaticIterator(entries, nil), nil
 }
+
+func (l *listing) Close() { l.dir.Close() }
