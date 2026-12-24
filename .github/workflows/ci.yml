@@ -36,6 +36,16 @@ jobs:
             versitygw_sha256: 15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e
             versitygw_binary: versitygw_v1.12.0_Linux_x86_64/versitygw
             test_vss: ""
+            race: -race
+          - os: ubuntu-26.04-arm
+            kopia_archive: kopia-0.23.1-linux-arm64.tar.gz
+            kopia_sha256: a4ffbc019e0b0f932e2632054e73ec521dc1e80172a00095369c53ecf4e5a6cb
+            kopia_binary: kopia-0.23.1-linux-arm64/kopia
+            versitygw_archive: versitygw_v1.12.0_Linux_arm64.tar.gz
+            versitygw_sha256: 3d7f2cf798db0d50029af945a713cf0377b67a50d314b0ad3f4b0fe47970d7b6
+            versitygw_binary: versitygw_v1.12.0_Linux_arm64/versitygw
+            test_vss: ""
+            race: -race
           - os: windows-latest
             kopia_archive: kopia-0.23.1-windows-x64.zip
             kopia_sha256: f0369d9657dbe47a1b8b6ff4e308c5958a4813b405d4e32ae9d81b3f2b3d8251
@@ -44,8 +54,24 @@ jobs:
             versitygw_sha256: 7781769570a5e85cdeb3bcb02f9206f51267a335a16bf536123e07397f45a31d
             versitygw_binary: versitygw_v1.12.0_Windows_x86_64/versitygw.exe
             test_vss: "1"
+            race: -race
+          # Windows 11 itself, not Windows Server. The installer has the x64
+          # program, which Windows runs on ARM by emulating the processor, so
+          # that is what this tests. The official Kopia has no ARM version
+          # either. The race detector can't be built here for another processor.
+          - os: windows-11-arm
+            goarch: amd64
+            kopia_archive: kopia-0.23.1-windows-x64.zip
+            kopia_sha256: f0369d9657dbe47a1b8b6ff4e308c5958a4813b405d4e32ae9d81b3f2b3d8251
+            kopia_binary: kopia-0.23.1-windows-x64/kopia.exe
+            versitygw_archive: versitygw_v1.12.0_Windows_arm64.zip
+            versitygw_sha256: 70c6c30319257779d4f57035d1602a704c21d053b8c34def10a62242d6b8121f
+            versitygw_binary: versitygw_v1.12.0_Windows_arm64/versitygw.exe
+            test_vss: "1"
     env:
       KAURI_TEST_VSS: ${{ matrix.test_vss }}
+      RACE: ${{ matrix.race }}
+      GOARCH: ${{ matrix.goarch }} # empty means the runner's own
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,7 +274,7 @@ jobs:
         # Every test that opens a repository derives its key, which is slow on
         # purpose, and more so with -race. That takes some packages more than
         # Go's default limit of 10 minutes.
-        run: go test -race -timeout 30m ./...
+        run: go test ${RACE:+"$RACE"} -timeout 30m ./...
 
       # A skipped or missing test passes in a normal run. These proofs must
       # really run, so check the output as well as the exit code.
@@ -256,7 +282,7 @@ jobs:
         run: |
           prove() { # package, pattern for -run, any other go test flags
             local log="$RUNNER_TEMP/proof.log"
-            go test -race -count=1 -v "$1" -run "${@:2}" | tee "$log"
+            go test ${RACE:+"$RACE"} -count=1 -v "$1" -run "${@:2}" | tee "$log"
             if grep -q -e '--- SKIP' "$log"; then
               echo "::error::A required test was skipped: $2"
               exit 1
