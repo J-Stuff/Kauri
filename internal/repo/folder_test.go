@@ -103,7 +103,9 @@ func TestTargetThatDisappears(t *testing.T) {
 				cfg, id := createRepo(t)
 				closed(t, cfg, id, func(r *repo.Repo) { backup(t, r, sourceTree(t)) })
 				r := openToCheck(t, cfg, id)
+				gone := make(chan struct{})
 				go func() {
+					defer close(gone)
 					time.Sleep(100 * time.Millisecond)
 					for vanish(cfg) != nil { // Windows can't while a file in it is open
 						time.Sleep(time.Millisecond)
@@ -113,6 +115,7 @@ func TestTargetThatDisappears(t *testing.T) {
 					for {
 						res, err := r.Check(ctx, true)
 						if err != nil {
+							<-gone // the empty folder may not be there yet
 							return err
 						}
 						if len(res.Damaged) != 0 {
