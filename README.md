@@ -126,11 +126,18 @@ sudo ./kauri check disk --full
 
 The first command reads the folders in every backup, and looks up whether the
 repository still has all the data of each file. It's quick, and Kauri also does it
-by itself every week. It can't see whether data has changed on the disk. `--full`
-can, because it reads everything. That can take hours, and S3 storage may charge
-for the download. Neither changes anything. Both list the files that can't be
-restored, and `kauri status` keeps warning about them. With only a recovery kit,
-use `--kit recovery-kit.txt` instead of the name.
+by itself every week, for each repository with a job that has run. It can't see
+whether data has changed on the disk. `--full` can, because it reads everything.
+That can take hours, and S3 storage may charge for the download. Neither changes
+anything. Both list the files that can't be restored, and `kauri status` keeps
+warning about them. With only a recovery kit, use `--kit recovery-kit.txt` instead
+of the name.
+
+A check also lists backups that this computer made and that are gone from the
+repository, though Kauri didn't delete them. If someone did that on purpose,
+`sudo ./kauri check disk --accept-missing` stops the warning. A recovery kit
+doesn't know what there was. So look at the dates of the newest backups, which
+each check prints.
 
 Another backup doesn't repair a damaged repository. Make a new one in another place
 for new backups, and keep the old one for what it still has.
