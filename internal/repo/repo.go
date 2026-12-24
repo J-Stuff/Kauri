@@ -107,6 +107,7 @@ type Backup struct {
 	// the last 30 days, or ever if this one is empty. Only Backup sets them.
 	FilesBefore int
 	Before      time.Time
+
 	// OnlineOnly are those of the ProblemCount entries that a cloud service has,
 	// but this computer doesn't. They aren't in Problems. Changed are files that
 	// a program changed while they were read, so the copy may be half-changed.
@@ -330,7 +331,11 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		// of each month reads every file.
 		month := func(t time.Time) string { return t.UTC().Format("2006-01") }
 		previous = slices.DeleteFunc(previous, func(m *snapshot.Manifest) bool {
-			return month(m.StartTime.ToTime()) != month(w.Time())
+			if month(m.StartTime.ToTime()) == month(w.Time()) {
+				return false
+			}
+			in.remember(w, m)
+			return true
 		})
 		u := upload.NewUploader(keepBackups{w})
 		u.CheckpointInterval = checkpointInterval

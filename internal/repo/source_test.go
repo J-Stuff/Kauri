@@ -105,6 +105,34 @@ func TestOnlineOnlyFileKeepsItsEarlierContents(t *testing.T) {
 	}
 }
 
+// The first backup of a month reads every file, but these can't be read.
+func TestOnlineOnlyFileKeepsItsEarlierContentsInANewMonth(t *testing.T) {
+	t.Parallel()
+	names := []string{"a/b/photo.jpg", "top.jpg", "a/changed.jpg"}
+	h := newHistory(t, names...)
+	h.add(t, time.Now().AddDate(0, -1, -3))
+	for _, name := range names {
+		repo.PretendOnlineOnly(t, filepath.Join(h.src, name))
+	}
+	if err := os.Chtimes(filepath.Join(h.src, "a", "changed.jpg"), time.Time{}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	r := openRepo(t, h.cfg, h.id)
+	b := backup(t, r, h.src)
+	if b.ProblemCount != 1 || !slices.Equal(b.OnlineOnly.First, []string{"a/changed.jpg"}) {
+		t.Errorf("backup = %+v, want only a/changed.jpg left out", b)
+	}
+	dest := filepath.Join(t.TempDir(), "d")
+	if err := r.Restore(context.Background(), b.ID, dest, repo.RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names[:2] {
+		if got, err := os.ReadFile(filepath.Join(dest, name)); err != nil || string(got) != "hello" {
+			t.Errorf("%s: restored %q, %v", name, got, err)
+		}
+	}
+}
+
 func TestOnlineOnlyFolderIsNotListed(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()

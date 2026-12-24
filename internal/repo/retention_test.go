@@ -78,10 +78,12 @@ type history struct {
 
 // newHistory backs up a small folder, then removes that backup's manifest and
 // keeps it as the template for add.
-func newHistory(t *testing.T) *history {
+func newHistory(t *testing.T, more ...string) *history {
 	t.Helper()
 	h := &history{src: filepath.Join(t.TempDir(), "s")}
-	write(t, filepath.Join(h.src, "f.txt"), []byte("hello"))
+	for _, name := range append(more, "f.txt") {
+		write(t, filepath.Join(h.src, name), []byte("hello"))
+	}
 	h.cfg, h.id = createRepo(t)
 	b := backup(t, openRepo(t, h.cfg, h.id), h.src)
 	h.rep = openKopia(t, h.cfg, h.id)

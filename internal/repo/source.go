@@ -20,7 +20,9 @@ import (
 	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/fs/localfs"
 	"github.com/kopia/kopia/fs/virtualfs"
+	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot"
+	"github.com/kopia/kopia/snapshot/snapshotfs"
 	"github.com/kopia/kopia/snapshot/upload"
 )
 
@@ -36,6 +38,11 @@ var (
 // reading takes note of what happens while the files of one backup are read.
 type reading struct {
 	upload.NullUploadProgress
+
+	// last is the source folder in the backups that Kopia isn't told about, because
+	// it has to read every file. An online-only file can't be read, so it keeps the
+	// contents that it has there.
+	last earlier
 
 	mu       sync.Mutex
 	changed  map[string]bool
@@ -61,6 +68,40 @@ func (r *reading) hasChanged(path string) {
 		r.changed = map[string]bool{}
 	}
 	r.changed[path] = true
+}
+
+// earlier is a folder in earlier backups. It's only looked up if something asks.
+type earlier struct {
+	parent *earlier
+	name   string
+	once   sync.Once
+	dirs   []fs.Directory
+}
+
+func (e *earlier) find(ctx context.Context) []fs.Directory {
+	if e == nil {
+		return nil
+	}
+	e.once.Do(func() {
+		for _, dir := range e.parent.find(ctx) {
+			if found, err := dir.Child(ctx, e.name); err == nil {
+				if found, ok := found.(fs.Directory); ok {
+					e.dirs = append(e.dirs, found)
+				}
+			}
+		}
+	})
+	return e.dirs
+}
+
+// remember has online-only files keep the contents that they have in m.
+func (r *reading) remember(rep kopia.Repository, m *snapshot.Manifest) {
+	if m.RootEntry == nil {
+		return
+	}
+	if dir, ok := snapshotfs.EntryFromDirEntry(rep, m.RootEntry).(fs.Directory); ok {
+		r.last.dirs = append(r.last.dirs, dir)
+	}
 }
 
 // describe adds the notes to a backup.
@@ -93,8 +134,9 @@ func openDir(dir string, in *reading, live bool) (fs.Directory, error) {
 			return nil, err
 		}
 	}
-	switch e := in.entry(e, "", live).(type) {
-	case fs.Directory:
+	switch e := in.entry(e, "", live, nil).(type) {
+	case sourceDir:
+		e.before = &in.last
 		return e, nil
 	case missing:
 		return nil, fmt.Errorf("%s: %w", dir, e.err)
@@ -103,8 +145,8 @@ func openDir(dir string, in *reading, live bool) (fs.Directory, error) {
 }
 
 // entry returns e in a form that never downloads anything and that takes notes.
-// rel is its path from the source folder on.
-func (r *reading) entry(e fs.Entry, rel string, live bool) fs.Entry {
+// rel is its path from the source folder on. before is the folder that it's in.
+func (r *reading) entry(e fs.Entry, rel string, live bool, before *earlier) fs.Entry {
 	if isReserved(e) {
 		return missing{reserved{e}, errReserved}
 	}
@@ -113,9 +155,9 @@ func (r *reading) entry(e fs.Entry, rel string, live bool) fs.Entry {
 	}
 	switch e := localPlaceholder(e).(type) {
 	case fs.Directory:
-		return sourceDir{e, r, rel, live}
+		return sourceDir{e, r, rel, live, &earlier{parent: before, name: e.Name()}}
 	case fs.File:
-		return sourceFile{e, r, rel, live}
+		return sourceFile{e, r, rel, live, before}
 	default:
 		return e
 	}
@@ -144,13 +186,14 @@ func isReserved(e fs.Entry) bool {
 
 type sourceDir struct {
 	fs.Directory
-	in   *reading
-	rel  string
-	live bool
+	in     *reading
+	rel    string
+	live   bool
+	before *earlier
 }
 
 func (d sourceDir) child(e fs.Entry) fs.Entry {
-	return d.in.entry(e, path.Join(d.rel, e.Name()), d.live)
+	return d.in.entry(e, path.Join(d.rel, e.Name()), d.live, d.before)
 }
 
 func (d sourceDir) Child(ctx context.Context, name string) (fs.Entry, error) {
@@ -182,9 +225,34 @@ func (d sourceDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
 
 type sourceFile struct {
 	fs.File
-	in   *reading
-	rel  string
-	live bool
+	in     *reading
+	rel    string
+	live   bool
+	before *earlier // the folder it's in
+}
+
+// DirEntryOrNil has Kopia store an online-only file with the contents from an
+// earlier backup, without opening it. Kopia checks that the repository has them.
+func (f sourceFile) DirEntryOrNil(ctx context.Context) (*snapshot.DirEntry, error) {
+	if len(f.in.last.dirs) == 0 {
+		return nil, nil
+	}
+	a, err := attributesOf(f.LocalFilesystemPath())
+	if err != nil || !a.onlineOnly(false) {
+		return nil, nil // Open tells
+	}
+	for _, dir := range f.before.find(ctx) {
+		e, err := dir.Child(ctx, f.Name())
+		if err != nil {
+			continue
+		}
+		// This is how Kopia decides that a file is still the same.
+		same := e.Size() == f.Size() && e.ModTime().Equal(f.ModTime()) && e.Mode() == f.Mode() && e.Owner() == f.Owner()
+		if e, ok := e.(snapshot.HasDirEntry); ok && same {
+			return e.DirEntry(), nil
+		}
+	}
+	return nil, nil
 }
 
 // Open fails if the contents are only online. Kopia doesn't call it for a file that

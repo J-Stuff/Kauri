@@ -95,7 +95,7 @@ func (d frozenDir) child(e fs.Entry) fs.Entry {
 		if err != nil {
 			return missing{e, err}
 		}
-		switch now := d.in.entry(now, rel, true).(type) {
+		switch now := d.in.entry(now, rel, true, nil).(type) {
 		case fs.Directory:
 			return liveDir{now, d.live, rel}
 		case fs.File:

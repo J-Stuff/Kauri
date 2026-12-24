@@ -81,7 +81,7 @@ func ReadPlaceholders(dir string) (files []string, err error) {
 		if err != nil {
 			return err
 		}
-		switch e := new(reading).entry(irregular{e}, rel, true).(type) {
+		switch e := new(reading).entry(irregular{e}, rel, true, nil).(type) {
 		case fs.Directory:
 			if e.Mode()&os.ModeType != os.ModeDir {
 				return os.ErrInvalid
@@ -117,7 +117,7 @@ func OpenSource(path string, live bool) (f io.ReadCloser, changed func() bool, e
 		return nil, nil, err
 	}
 	in := new(reading)
-	f, err = in.entry(e, "f", live).(fs.File).Open(context.Background())
+	f, err = in.entry(e, "f", live, nil).(fs.File).Open(context.Background())
 	return f, func() bool { return len(in.changed) > 0 }, err
 }
 
@@ -135,7 +135,7 @@ func ProblemWithName(path, name string) error {
 	if err != nil {
 		return err
 	}
-	if e, ok := new(reading).entry(renamed{e, name}, name, true).(fs.ErrorEntry); ok {
+	if e, ok := new(reading).entry(renamed{e, name}, name, true, nil).(fs.ErrorEntry); ok {
 		return e.ErrorInfo()
 	}
 	return nil
