@@ -97,6 +97,11 @@ without Kauri**. The second matters most: your backups must never depend on Kaur
   it worked. Plug it in again, with another drive letter if you can: the job must
   run within a minute or two.
 - Restart the computer during a backup.
+- Run `kauri check test`, and `kauri check test --full`. Both must find nothing
+  wrong. Then damage the backups on purpose: make a new repository for this, back up
+  to it, and delete one of the folders in it whose name starts with `p`. `kauri check`
+  must now fail and say which files are lost, and `kauri status` must show a warning.
+  Another backup doesn't repair this, so delete that repository when you're done.
 - Look at what `kauri backup` says about a snapshot. If it read the files from one,
   back up a folder while a program changes the files in it, such as a mail program
   or a database, and restore it.
