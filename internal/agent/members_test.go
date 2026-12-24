@@ -205,7 +205,7 @@ func TestOverviewLeavesOutWhatOthersShouldNotSee(t *testing.T) {
 		s.Jobs[0].LastSuccess = began
 		s.Jobs[0].Last = &Run{Start: began, End: ended, Error: "backup target not found: " + target, Warning: "/home/a: careful", Results: []Result{
 			{Source: "/home/a", ProblemCount: 2, Problems: []repo.Problem{{Path: "/home/a/love-letter.txt", Message: "locked"}}},
-			{Source: "/home/b", ProblemCount: 3},
+			{Source: "/home/b", ProblemCount: 3, Warning: "no room for a shadow"},
 		}}
 		return nil
 	})
@@ -219,7 +219,7 @@ func TestOverviewLeavesOutWhatOthersShouldNotSee(t *testing.T) {
 	}
 	j := got.Jobs[0]
 	if j.Name != "j" || j.Repository != "disk" || j.Running.IsZero() || !j.LastStart.Equal(began) ||
-		!j.LastEnd.Equal(ended) || !j.LastSuccess.Equal(began) || j.Problems != 5 || !j.Failed || !j.Warned {
+		!j.LastEnd.Equal(ended) || !j.LastSuccess.Equal(began) || j.Problems != 5 || !j.Failed || !j.Warned || !j.SnapshotWarned || j.FilesGone {
 		t.Errorf("got %+v", j)
 	}
 	text, err := json.Marshal(got)
@@ -228,7 +228,7 @@ func TestOverviewLeavesOutWhatOthersShouldNotSee(t *testing.T) {
 	}
 	// Not the folder's own name: 002 can be part of a time.
 	place := filepath.Base(filepath.Dir(target))
-	for _, private := range []string{place, "love-letter", "/home/a", "careful"} {
+	for _, private := range []string{place, "love-letter", "/home/a", "careful", "shadow"} {
 		if strings.Contains(string(text), private) {
 			t.Errorf("the overview has %q: %s", private, text)
 		}

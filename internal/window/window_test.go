@@ -42,6 +42,9 @@ func TestRows(t *testing.T) {
 		{with(func(j *agent.JobOverview) { j.Problems = 1 }), "Finished, but 1 file was left out", Warning},
 		{with(func(j *agent.JobOverview) { j.Problems = 2 }), "Finished, but 2 files were left out", Warning},
 		{with(func(j *agent.JobOverview) { j.Warned = true }), "Backed up, but the upkeep after it failed", Warning},
+		{with(func(j *agent.JobOverview) { j.SnapshotWarned = true }), "Backed up, but there was a problem with a snapshot", Warning},
+		{with(func(j *agent.JobOverview) { j.FilesGone, j.Problems = true, 1 }), "Most files are gone since an earlier backup", Warning},
+		{with(func(j *agent.JobOverview) { j.Failed, j.FilesGone = true, true }), "Failed today 02:00", Bad},
 		{with(func(j *agent.JobOverview) { j.Failed, j.Waiting = true, true }), "Waiting to start", Busy},
 		{with(func(j *agent.JobOverview) { j.Running, j.Waiting = now, true }), "Running since today 09:00", Busy},
 	} {
@@ -104,11 +107,11 @@ func TestDetails(t *testing.T) {
 		Repositories: []agent.Repository{{Name: "disk", Target: agent.Target{Path: "/mnt/disk"}}},
 		Jobs: []agent.Job{{Name: "docs", Repository: "disk", Sources: []string{"/a", "/b"}, Last: &agent.Run{
 			Error: "it broke", Warning: "upkeep broke",
-			Results: []agent.Result{{Source: "/a", ProblemCount: 2, Problems: []repo.Problem{{Path: "x\x1b[2J", Message: "locked"}}}},
+			Results: []agent.Result{{Source: "/a", Files: 3, FilesBefore: 1200, Before: now, ProblemCount: 2, Problems: []repo.Problem{{Path: "x\x1b[2J", Message: "locked"}}}},
 		}}},
 	}
 	text := fmt.Sprint(Details(s, "docs", now))
-	for _, want := range []string{"/a\n/b", "/mnt/disk (disk)", "it broke", "upkeep broke", `"x\x1b[2J": locked`, "and 1 more", "never"} {
+	for _, want := range []string{"/a\n/b", "/mnt/disk (disk)", "it broke", "upkeep broke", `"x\x1b[2J": locked`, "and 1 more", "never", "/a has 3 files, but the backup of 2026-03-01 09:00 has 1200"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in %s", want, text)
 		}

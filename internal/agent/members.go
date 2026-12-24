@@ -38,9 +38,12 @@ type JobOverview struct {
 	LastStart time.Time `json:"lastStart,omitzero"`
 	LastEnd   time.Time `json:"lastEnd,omitzero"`
 	Failed    bool      `json:"failed,omitempty"`
-	Warned    bool      `json:"warned,omitempty"`
+	Warned    bool      `json:"warned,omitempty"`   // the upkeep after it failed
 	Offline   bool      `json:"offline,omitempty"`  // see Run
 	Problems  int       `json:"problems,omitempty"` // files that couldn't be backed up
+
+	SnapshotWarned bool `json:"snapshotWarned,omitempty"`
+	FilesGone      bool `json:"filesGone,omitempty"` // most files, since an earlier backup
 
 	// Its repository.
 	Damaged     bool `json:"damaged,omitempty"`     // some backups can't be restored completely
@@ -74,7 +77,8 @@ func (s Status) Overview() Overview {
 			v.Failed, v.Warned, v.Offline = l.Error != "", l.Warning != "", l.Offline
 			for _, r := range l.Results {
 				v.Problems += r.ProblemCount
-				v.Warned = v.Warned || r.FilesBefore > 0
+				v.SnapshotWarned = v.SnapshotWarned || r.Warning != ""
+				v.FilesGone = v.FilesGone || r.FilesBefore > 0
 			}
 		}
 		if r := s.repository(j.Repository); r != nil {

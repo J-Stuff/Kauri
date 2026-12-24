@@ -64,8 +64,12 @@ func state(j agent.JobOverview, now time.Time) (string, Level) {
 		return "Skipped: its disk isn't connected", Warning
 	case j.Failed:
 		return "Failed " + when(j.LastEnd, now), Bad
+	case j.FilesGone:
+		return "Most files are gone since an earlier backup", Warning
 	case j.Problems > 0:
 		return "Finished, but " + plural(j.Problems, "file was", "files were") + " left out", Warning
+	case j.SnapshotWarned:
+		return "Backed up, but there was a problem with a snapshot", Warning
 	case j.Warned:
 		return "Backed up, but the upkeep after it failed", Warning
 	}
@@ -132,6 +136,11 @@ func details(s agent.Status, j agent.Job, now time.Time) []Detail {
 		d = append(d, Detail{"The upkeep after it failed", Show(j.Last.Warning)})
 	}
 	for _, r := range j.Last.Results {
+		if r.FilesBefore > 0 {
+			d = append(d, Detail{"Most files are gone", fmt.Sprintf(
+				"%s has %d files, but the backup of %s has %d. If nobody deleted them, is a disk not mounted?",
+				Show(r.Source), r.Files, Date(r.Before), r.FilesBefore)})
+		}
 		if r.Warning != "" {
 			d = append(d, Detail{"A problem with the snapshot", Show(r.Source) + ": " + Show(r.Warning)})
 		}
