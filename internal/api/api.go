@@ -62,6 +62,9 @@ type RestoreRequest struct {
 type CheckRequest struct {
 	Repository string `json:"repository"`
 	Full       bool   `json:"full,omitempty"`
+
+	// AcceptMissing first calls Agent.AcceptMissing.
+	AcceptMissing bool `json:"acceptMissing,omitempty"`
 }
 
 // What the service can be asked to do.
@@ -99,6 +102,11 @@ func newMux(a *agent.Agent) *http.ServeMux {
 		return None{}, a.Restore(ctx, r.Repository, r.BackupID, r.Folder, r.Overwrite)
 	})
 	handle(mux, Check, func(ctx context.Context, r CheckRequest) (repo.CheckResult, error) {
+		if r.AcceptMissing {
+			if err := a.AcceptMissing(r.Repository); err != nil {
+				return repo.CheckResult{}, err
+			}
+		}
 		return a.Check(ctx, r.Repository, r.Full)
 	})
 	handle(mux, SetJob, func(_ context.Context, j agent.Job) (None, error) { return None{}, a.SetJob(j) })

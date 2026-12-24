@@ -93,6 +93,9 @@ func TestBackUpAndRestoreThroughTheAPI(t *testing.T) {
 			t.Errorf("Check, full %v: %+v, %v", full, res, err)
 		}
 	}
+	if _, err := Check.Call(ctx, c, CheckRequest{Repository: "disk", AcceptMissing: true}); err != nil {
+		t.Errorf("Check, with nothing missing to accept: %v", err)
+	}
 	dest := filepath.Join(t.TempDir(), "restored")
 	if _, err := Restore.Call(ctx, c, RestoreRequest{Repository: "disk", BackupID: backups[0].ID, Folder: dest}); err != nil {
 		t.Fatal(err)

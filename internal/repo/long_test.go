@@ -84,7 +84,7 @@ func TestLongBackup(t *testing.T) {
 		if err != nil || len(list) != 1 {
 			t.Fatalf("Backups = %+v, %v, want one", list, err)
 		}
-		if _, err := r.Prune(ctx, src, repo.Retention{Latest: 1}); err != nil {
+		if _, err := r.Prune(ctx, src, repo.Retention{Latest: 1}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if n := checkpoints(t, cfg, id); n != 0 {

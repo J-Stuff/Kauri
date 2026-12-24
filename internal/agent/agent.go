@@ -383,6 +383,7 @@ func (a *Agent) ForgetRepository(ctx context.Context, name string) error {
 			}
 		}
 		s.Repositories = slices.DeleteFunc(s.Repositories, func(r Repository) bool { return r.Name == name })
+		delete(s.Made, id)
 		return nil
 	})
 	if err != nil {
@@ -610,7 +611,10 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		// An empty folder may be a disk that isn't mounted. Its old backups could
 		// be the only copy left.
 		if err == nil && res.Files > 0 && job.Keep != (repo.Retention{}) {
-			if _, err := opened.Prune(ctx, source, job.Keep); err != nil {
+			// Saved before they are deleted. After a crash between the two they
+			// are still there, and the next run finds them.
+			forget := func(old []repo.Backup) error { return a.forget(r.ID, madeBackups(old)) }
+			if _, err := opened.Prune(ctx, source, job.Keep, forget); err != nil {
 				warnings = append(warnings, err)
 			}
 		}
@@ -619,6 +623,9 @@ func (a *Agent) backUp(ctx context.Context, job Job, sources []string, run *Run)
 		}
 	}
 	if ctx.Err() == nil {
+		if err := a.rememberBackups(ctx, opened, r); err != nil {
+			warnings = append(warnings, err)
+		}
 		if err := opened.Maintain(ctx); err != nil {
 			warnings = append(warnings, err)
 		}

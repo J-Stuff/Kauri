@@ -463,6 +463,298 @@ func TestStateFromBeforeChecks(t *testing.T) {
 	checkNow(t, a, false)
 }
 
+// loseBackup runs the job j and takes its backup out of the repository's index
+// again. The files with the data and with the backup itself stay.
+func loseBackup(t *testing.T, a *Agent) (backupID string) {
+	t.Helper()
+	before := stored(t, a, "x")
+	id := runJob(t, a, "j").Results[0].BackupID
+	remove(t, slices.DeleteFunc(stored(t, a, "x"), func(p string) bool { return slices.Contains(before, p) }))
+	time.Sleep(10 * time.Millisecond) // Windows has a coarse clock
+	return id
+}
+
+// The newest backup of a folder may be another computer's, which has a folder
+// with the same path. It says nothing about ours.
+func TestCheckMissesABackupOfThisComputer(t *testing.T) {
+	src := folder(t)
+	a := newAgent(t, t.TempDir())
+	key := addRepository(t, a, "disk")
+	setJob(t, a, "j", repo.Retention{}, src)
+	runJob(t, a, "j")
+	lost := loseBackup(t, a)
+
+	b := newAgent(t, t.TempDir())
+	if err := b.ConnectRepository(context.Background(), "disk", a.Status().repository("disk").Target, Credentials{}, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.update(func(s *state) error { s.Computer = "another"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	setJob(t, b, "j", repo.Retention{Latest: 1}, src)
+	runJob(t, b, "j")
+
+	if res := checkNow(t, a, false); len(res.Backups) != 2 || !slices.Equal(ids(res.Damaged), []string{lost}) {
+		t.Errorf("checked %+v and found %+v, want the lost backup %s", res.Backups, res.Damaged, lost)
+	}
+	if res := checkNow(t, b, false); len(res.Damaged) != 0 {
+		t.Errorf("the other computer misses %+v", res.Damaged)
+	}
+}
+
+// With daily backups and a weekly check, the one that is lost is rarely the last.
+func TestCheckMissesAnOlderBackup(t *testing.T) {
+	a, src, first := backedUp(t, repo.Retention{})
+	lost := loseBackup(t, a)
+	runJob(t, a, "j")
+	a = newAgent(t, a.dir) // it must outlast a restart
+
+	for _, full := range []bool{false, true, false} { // it stays lost
+		res := checkNow(t, a, full)
+		if len(res.Backups) != 2 || res.Backups[0].ID != first {
+			t.Fatalf("checked %+v, want the first and the last", res.Backups)
+		}
+		if !slices.Equal(ids(res.Damaged), []string{lost}) || res.Damaged[0].Source != src || res.Damaged[0].Start.IsZero() ||
+			!strings.Contains(res.Damaged[0].Problems[0].Message, "on purpose") {
+			t.Errorf("full %v: found %+v, want the lost backup %s", full, res.Damaged, lost)
+		}
+		if got := ids(checksOf(a).Damaged()); !slices.Equal(got, []string{lost}) {
+			t.Errorf("full %v: remembered %v, want %s", full, got, lost)
+		}
+	}
+}
+
+// A backup that is gone from the list is no better than a damaged one.
+func TestQuickCheckKeepsDamageOfALostBackup(t *testing.T) {
+	a, src, damaged := backedUp(t, repo.Retention{})
+	index := stored(t, a, "x")
+	spoil(t, stored(t, a, "p"))
+	writeFile(t, filepath.Join(src, "f"), "something else")
+	runJob(t, a, "j")
+	if res := checkNow(t, a, true); !slices.Equal(ids(res.Damaged), []string{damaged}) {
+		t.Fatalf("a full check found %+v, want %s", res.Damaged, damaged)
+	}
+	// Nothing but the last full check knows about this one, as if another
+	// computer had made it.
+	if err := a.update(func(s *state) error { delete(s.Made, s.repository("disk").ID); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	remove(t, index)
+	if res := checkNow(t, a, false); len(res.Backups) != 1 {
+		t.Fatalf("checked %+v, want only the second backup", res.Backups)
+	}
+	if got := ids(checksOf(a).Damaged()); !slices.Equal(got, []string{damaged}) {
+		t.Errorf("after a quick check, %v is damaged, want %s", got, damaged)
+	}
+}
+
+func TestPrunedBackupsAreNotMissed(t *testing.T) {
+	a, _, _ := backedUp(t, repo.Retention{Latest: 1})
+	for range 2 {
+		time.Sleep(10 * time.Millisecond)
+		runJob(t, a, "j")
+		if res := checkNow(t, a, false); len(res.Backups) != 1 || len(res.Damaged) != 0 {
+			t.Errorf("checked %+v and found %+v, want one good backup", res.Backups, res.Damaged)
+		}
+	}
+}
+
+// expects lists the IDs of the backups that a should find in the repository "disk".
+func expects(a *Agent) (ids []string) {
+	for _, b := range a.state.Made[a.Status().repository("disk").ID] {
+		ids = append(ids, b.ID)
+	}
+	return ids
+}
+
+// A crash between saving what is to be deleted and deleting it, or after it, must
+// not lead to a false alarm, and what wasn't deleted has to be missed later.
+func TestCrashWhilePruning(t *testing.T) {
+	ctx := context.Background()
+	for _, deletes := range []bool{false, true} {
+		a, src, first := backedUp(t, repo.Retention{})
+		time.Sleep(10 * time.Millisecond)
+		second := runJob(t, a, "j").Results[0].BackupID
+
+		r, sec, err := a.repository("disk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, err := a.open(ctx, r, sec, "backup")
+		if err != nil {
+			t.Fatal(err)
+		}
+		crash := errors.New("crash")
+		_, err = opened.Prune(ctx, src, repo.Retention{Latest: 1}, func(old []repo.Backup) error {
+			if err := a.forget(r.ID, madeBackups(old)); err != nil || deletes {
+				return err
+			}
+			return crash
+		})
+		if !deletes && !errors.Is(err, crash) || deletes && err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		a = newAgent(t, a.dir)
+		if got := expects(a); !slices.Equal(got, []string{second}) {
+			t.Errorf("deletes %v: expects %v, want %s", deletes, got, second)
+		}
+		want := []string{first, second}
+		if deletes {
+			want = want[1:]
+		}
+		if res := checkNow(t, a, false); len(res.Backups) != len(want) || len(res.Damaged) != 0 {
+			t.Errorf("deletes %v: checked %+v and found %+v", deletes, res.Backups, res.Damaged)
+		}
+		want = append(want, runJob(t, a, "j").Results[0].BackupID)
+		if got := expects(a); !slices.Equal(got, want) {
+			t.Errorf("deletes %v: after another run it expects %v, want %v", deletes, got, want)
+		}
+	}
+}
+
+func TestPruneDuringACheck(t *testing.T) {
+	a, _, first := backedUp(t, repo.Retention{Latest: 1})
+	remove(t, stored(t, a, "p"))
+	time.Sleep(10 * time.Millisecond)
+	now, ran := a.now, false
+	a.now = func() time.Time { // the check asks once it knows what to expect
+		if !ran {
+			ran = true
+			if runJob(t, a, "j").Results[0].BackupID == first {
+				t.Error("no new backup")
+			}
+		}
+		return now()
+	}
+	res := checkNow(t, a, false)
+	if len(res.Backups) != 1 || slices.Contains(ids(res.Damaged), first) || slices.Contains(ids(checksOf(a).Damaged()), first) {
+		t.Errorf("checked %+v and found %+v, but %s was deleted meanwhile", res.Backups, res.Damaged, first)
+	}
+}
+
+// An earlier version didn't save which backups it made, nor, at first, the
+// name of the computer.
+func TestStateFromBeforeMade(t *testing.T) {
+	a, _, _ := backedUp(t, repo.Retention{Latest: 1})
+	time.Sleep(10 * time.Millisecond)
+	runJob(t, a, "j") // deletes the first
+	older := func() {
+		t.Helper()
+		path := filepath.Join(a.dir, "state.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s map[string]any
+		if err := json.Unmarshal(data, &s); err != nil {
+			t.Fatal(err)
+		}
+		if s["made"] == nil {
+			t.Fatalf("no backups in the state:\n%s", data)
+		}
+		delete(s, "made")
+		delete(s, "computer")
+		if data, err = json.Marshal(s); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a = newAgent(t, a.dir)
+	}
+	older()
+	if res := checkNow(t, a, false); len(res.Backups) != 1 || len(res.Damaged) != 0 {
+		t.Errorf("checked %+v and found %+v, want one good backup", res.Backups, res.Damaged)
+	}
+	if got := expects(a); len(got) != 1 {
+		t.Errorf("after a check it expects %v", got)
+	}
+
+	setJob(t, a, "j", repo.Retention{}, a.Status().job("j").Sources...)
+	time.Sleep(10 * time.Millisecond)
+	lost := loseBackup(t, a)
+	older()
+	for range 2 {
+		if res := checkNow(t, a, false); !slices.Equal(ids(res.Damaged), []string{lost}) {
+			t.Errorf("found %+v, want the lost backup %s", res.Damaged, lost)
+		}
+	}
+}
+
+func TestAcceptMissing(t *testing.T) {
+	a, _, _ := backedUp(t, repo.Retention{})
+	first := loseBackup(t, a)
+	checkNow(t, a, true)
+	second := loseBackup(t, a)
+	if err := a.AcceptMissing("disk"); err != nil {
+		t.Fatal(err)
+	}
+	if got := checksOf(a).Damaged(); len(got) != 0 {
+		t.Errorf("still warns about %+v", got)
+	}
+	a = newAgent(t, a.dir)
+	// Nobody has been told about the second one, so nobody can have accepted it.
+	if res := checkNow(t, a, false); !slices.Equal(ids(res.Damaged), []string{second}) {
+		t.Errorf("found %+v, want %s and not %s", res.Damaged, second, first)
+	}
+
+	// Damage is nothing to accept.
+	remove(t, stored(t, a, "p"))
+	checkNow(t, a, false)
+	if err := a.AcceptMissing("disk"); err != nil {
+		t.Fatal(err)
+	}
+	if got := checksOf(a).Damaged(); len(got) != 1 || got[0].Missing {
+		t.Errorf("after accepting what is missing: %+v, want the damaged backup", got)
+	}
+	if err := a.AcceptMissing("other"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a repository that isn't there: %v", err)
+	}
+}
+
+func TestMissing(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 7, time.UTC) }
+	r := Repository{Name: "disk", ID: "r"}
+	last := []Job{{Repository: "disk", Last: &Run{Results: []Result{{Source: "/a", Start: day(2), BackupID: "2"}}}}}
+	made := map[string][]madeBackup{"r": {{"2", "/a", day(2)}, {"1", "/a", day(1)}}, "other": {{"9", "/a", day(1)}}}
+	for name, tc := range map[string]struct {
+		s    state
+		list []repo.Backup
+		want []string
+	}{
+		"nothing listed":          {state{Made: made}, nil, []string{"1", "2"}},
+		"pinned with kopia":       {state{Made: made}, []repo.Backup{{ID: "1", Host: "me"}, {ID: "3", Host: "me", Source: "/a", Start: day(2).Local()}}, nil},
+		"another computer's":      {state{Made: made}, []repo.Backup{{ID: "1", Host: "me"}, {ID: "3", Host: "you", Source: "/a", Start: day(2)}}, []string{"2"}},
+		"earlier, listed":         {state{Jobs: last}, []repo.Backup{{ID: "2", Host: "old name", Source: "/a", Start: day(2)}}, nil},
+		"earlier, replaced":       {state{Jobs: last}, []repo.Backup{{ID: "3", Host: "me", Source: "/a", Start: day(3)}}, nil},
+		"earlier, not replaced":   {state{Jobs: last}, []repo.Backup{{ID: "3", Host: "you", Source: "/a", Start: day(3)}}, []string{"2"}},
+		"earlier, only older":     {state{Jobs: last}, []repo.Backup{{ID: "1", Host: "me", Source: "/a", Start: day(1)}}, []string{"2"}},
+		"earlier, another folder": {state{Jobs: last}, []repo.Backup{{ID: "3", Host: "me", Source: "/b", Start: day(3)}}, []string{"2"}},
+	} {
+		tc.s.Computer = "me"
+		if got := ids(tc.s.missing(r, tc.list)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v are missing, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestForgottenRepositoryLeavesNoList(t *testing.T) {
+	a, _, _ := backedUp(t, repo.Retention{})
+	if len(expects(a)) != 1 {
+		t.Fatal("the backup isn't in the state")
+	}
+	if err := errors.Join(a.RemoveJob("j"), a.ForgetRepository(context.Background(), "disk")); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.state.Made) != 0 {
+		t.Errorf("still has %+v", a.state.Made)
+	}
+}
+
 // If the state can't be saved, it doesn't say when the last check was.
 func TestCheckThatCantBeSavedIsNotRepeatedAtOnce(t *testing.T) {
 	a, _, _ := backedUp(t, repo.Retention{})

@@ -91,6 +91,7 @@ type Repo struct {
 // Backup describes one completed backup.
 type Backup struct {
 	ID         string
+	Host       string // the computer that made it: see Config.Computer
 	Source     string
 	Start, End time.Time
 	Files      int
@@ -587,6 +588,7 @@ func backupPolicy(opt BackupOptions) *policy.Tree {
 func toBackup(m *snapshot.Manifest) Backup {
 	b := Backup{
 		ID:     string(m.ID),
+		Host:   m.Source.Host,
 		Source: m.Source.Path,
 		Start:  m.StartTime.ToTime(),
 		End:    m.EndTime.ToTime(),

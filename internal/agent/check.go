@@ -42,8 +42,8 @@ type Check struct {
 	End     time.Time `json:"end"`
 	Backups int       `json:"backups"` // how many there were
 
-	// Damaged lists the backups that can't be restored completely, without the
-	// names of the files.
+	// Damaged lists the backups that can't be restored completely, couldn't be
+	// read or are missing, without the names of the files.
 	Damaged []repo.DamagedBackup `json:"damaged,omitempty"`
 }
 
@@ -78,7 +78,10 @@ func (a *Agent) Check(ctx context.Context, repository string, full bool) (repo.C
 	}
 	defer a.checking.release()
 
-	before, start := a.Status(), a.now()
+	a.mu.Lock()
+	before := a.state // update never changes what is in it, only replaces it
+	a.mu.Unlock()
+	start := a.now()
 	var res repo.CheckResult
 	err := a.read(ctx, repository, "check", func(r *repo.Repo) (err error) {
 		res, err = r.Check(ctx, full)
@@ -92,11 +95,15 @@ func (a *Agent) Check(ctx context.Context, repository string, full bool) (repo.C
 		return repo.CheckResult{}, err // this says nothing about the backups
 	}
 	if err == nil {
-		res.Damaged = append(res.Damaged, missingBackups(before.Jobs, repository, res.Backups)...)
+		res.Damaged = append(res.Damaged, before.missing(*r, res.Backups)...)
 	}
 	saveErr := a.update(func(s *state) error {
 		// It may have been removed meanwhile, and another one given its name.
 		if now := s.repository(repository); now != nil && now.ID == r.ID {
+			res.Damaged = slices.DeleteFunc(res.Damaged, func(d repo.DamagedBackup) bool { return s.gone[d.ID] })
+			if _, ok := s.Made[r.ID]; !ok && err == nil {
+				s.adopt(*r, res.Backups)
+			}
 			now.Checks = now.Checks.after(start, a.now(), full, res, err)
 		}
 		return nil
@@ -118,39 +125,21 @@ func (c Checks) after(start, end time.Time, full bool, res repo.CheckResult, err
 		return Checks{Full: check}
 	}
 	c.Quick, c.Failed = check, nil
-	if c.Full != nil {
-		// There is no need to warn about backups that have been deleted since.
-		old := *c.Full
-		old.Damaged = slices.DeleteFunc(slices.Clone(old.Damaged), func(d repo.DamagedBackup) bool {
-			return !slices.ContainsFunc(res.Backups, func(b repo.Backup) bool { return b.ID == d.ID })
-		})
-		c.Full = &old
-	}
+	// Any check sees what is missing, so this one knows better. But damage stays,
+	// also if the backup is no longer there: that is no better.
+	c.Full = c.Full.without(func(d repo.DamagedBackup) bool { return d.Missing })
 	return c
 }
 
-// missingBackups finds the last backup of each folder that isn't in list any
-// more. A repository that has lost part of its index doesn't know that there
-// were more backups, but the jobs do.
-func missingBackups(jobs []Job, repository string, list []repo.Backup) (missing []repo.DamagedBackup) {
-	for _, j := range jobs {
-		if j.Repository != repository || j.Last == nil {
-			continue
-		}
-		for _, r := range j.Last.Results {
-			// A newer one may have replaced it.
-			if r.BackupID == "" || slices.ContainsFunc(list, func(b repo.Backup) bool {
-				return b.ID == r.BackupID || b.Source == r.Source && b.Start.After(r.Start)
-			}) {
-				continue
-			}
-			missing = append(missing, repo.DamagedBackup{
-				ID: r.BackupID, Source: r.Source, Start: r.Start, ProblemCount: 1,
-				Problems: []repo.Problem{{Path: ".", Message: "the repository no longer lists this backup"}},
-			})
-		}
+// without returns c without some of the damaged backups. c itself is part of a
+// state that others may be reading.
+func (c *Check) without(which func(repo.DamagedBackup) bool) *Check {
+	if c == nil {
+		return nil
 	}
-	return missing
+	left := *c
+	left.Damaged = slices.DeleteFunc(slices.Clone(c.Damaged), which)
+	return &left
 }
 
 // checkByItself does a quick check of each repository when it's due, until ctx
@@ -191,7 +180,7 @@ func (a *Agent) checkDue(ctx context.Context) {
 		case err != nil:
 			slog.Error("the check of a repository failed", "repository", r.Name, "error", err)
 		case len(res.Damaged) > 0:
-			slog.Error("some backups are damaged", "repository", r.Name, "damaged", len(res.Damaged), "of", len(res.Backups))
+			slog.Error("some backups are damaged or missing", "repository", r.Name, "bad", len(res.Damaged), "listed", len(res.Backups))
 		default:
 			slog.Info("a repository was checked", "repository", r.Name, "backups", len(res.Backups))
 		}

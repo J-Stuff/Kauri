@@ -132,7 +132,7 @@ func TestTargetThatDisappears(t *testing.T) {
 					t.Fatal(err)
 				}
 				check(t, cfg, func(ctx context.Context) error {
-					_, err := r.Prune(ctx, src, repo.Retention{Latest: 1})
+					_, err := r.Prune(ctx, src, repo.Retention{Latest: 1}, nil)
 					return err
 				})
 			})

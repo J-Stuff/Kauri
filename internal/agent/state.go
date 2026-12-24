@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,16 @@ type state struct {
 
 	Repositories []Repository `json:"repositories"`
 	Jobs         []Job        `json:"jobs"`
+
+	// Made lists the backups that this computer has made and not deleted again,
+	// by repository ID. A repository that has lost part of its index doesn't know
+	// that there were more. Without an entry, an earlier version saved the state.
+	Made map[string][]madeBackup `json:"made,omitempty"`
+
+	// gone has the IDs of backups that were taken out of Made. A check that is
+	// already running may still find them missing or damaged. It isn't saved,
+	// because no check outlasts the service.
+	gone map[string]bool
 }
 
 func (s *state) repository(name string) *Repository {
@@ -80,6 +91,14 @@ func (a *Agent) update(change func(*state) error) error {
 		Computer:     a.state.Computer,
 		Repositories: slices.Clone(a.state.Repositories),
 		Jobs:         slices.Clone(a.state.Jobs),
+		Made:         maps.Clone(a.state.Made),
+		gone:         maps.Clone(a.state.gone),
+	}
+	if next.Made == nil {
+		next.Made = map[string][]madeBackup{}
+	}
+	if next.gone == nil {
+		next.gone = map[string]bool{}
 	}
 	if err := change(&next); err != nil {
 		return err
