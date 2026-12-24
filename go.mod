@@ -8,6 +8,7 @@ require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/gofrs/flock v0.13.0
 	github.com/kopia/kopia v0.23.1
+	github.com/mappu/miqt v0.15.0
 	github.com/minio/minio-go/v7 v7.2.0
 	github.com/mxk/go-vss v1.2.1
 	golang.org/x/net v0.64.0

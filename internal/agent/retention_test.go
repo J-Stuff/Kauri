@@ -88,7 +88,7 @@ func TestNothingIsDeletedAfterAnEmptyOrFailedBackup(t *testing.T) {
 	if r := empty.Results[0]; r.FilesBefore != 1 || r.Before.IsZero() {
 		t.Errorf("the run doesn't say that all files are gone: %+v", r)
 	}
-	if j := a.Overview().Jobs[0]; !j.Warned {
+	if j := a.Overview().Jobs[0]; !j.FilesGone || j.Warned || j.SnapshotWarned {
 		t.Error("members don't see that something is wrong")
 	}
 	if n := backupsOf(t, a, src); n != 2 {

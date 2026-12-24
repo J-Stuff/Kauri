@@ -80,6 +80,8 @@ func oneLine(s string) string {
 var (
 	errSameName = errors.New("this disk takes its name for that of another file or folder in the backup, such as a.txt and A.txt." +
 		" To get both, restore to a disk that tells them apart")
+	errNoRights = errors.New("it was marked setuid or setgid, which lets programs run with more rights." +
+		" Only a restore from an administrator's own terminal keeps that")
 	errInItsPlace = errors.New("there is something else with its name, which was left as it is")
 )
 
@@ -103,6 +105,7 @@ type restoring struct {
 	dir        string
 	top        *os.Root // of dir
 	empty      bool     // there was nothing in dir before
+	noRights   bool     // leave out setuid and setgid
 
 	slots chan struct{}           // for files and folders that are restored side by side
 	stop  context.CancelCauseFunc // ends the restore
@@ -113,24 +116,32 @@ type restoring struct {
 	links, details []func(context.Context)
 }
 
-// restoreTo restores the folder root to dir. Empty says that nothing is there yet.
-func (r *Repo) restoreTo(ctx context.Context, root *snapshot.DirEntry, dir string, empty bool) error {
+// restoreTo restores the folder root to dir.
+func (r *Repo) restoreTo(ctx context.Context, root *snapshot.DirEntry, dir string, opt RestoreOptions) error {
 	if root == nil || root.Type != snapshot.EntryTypeDirectory {
 		return errors.New("this isn't a backup of a folder")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	open := openTop
+	if opt.ForSomeoneElse {
+		open = openWithoutLinks
 	}
-	top, err := os.OpenRoot(dir)
+	top, err := open(dir)
 	if err != nil {
 		return err
 	}
 	defer top.Close() //nolint:errcheck // nothing is written to it
+	empty, err := isEmpty(top)
+	if err != nil {
+		return err
+	}
+	if !empty && !opt.Overwrite {
+		return fmt.Errorf("%w: %s", ErrDestinationNotEmpty, dir)
+	}
 
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	o := &restoring{
-		rep: r.rep, dir: dir, top: top, empty: empty, stop: stop,
+		rep: r.rep, dir: dir, top: top, empty: empty, noRights: opt.ForSomeoneElse, stop: stop,
 		slots:  make(chan struct{}, runtime.GOMAXPROCS(0)),
 		result: NotRestored{Folder: dir},
 	}
@@ -153,6 +164,69 @@ func (r *Repo) restoreTo(ctx context.Context, root *snapshot.DirEntry, dir strin
 		return fmt.Errorf("restoring to %s: %w", dir, context.Cause(ctx))
 	}
 	return o.err()
+}
+
+// openTop opens the folder dir, and makes it if it's missing.
+func openTop(dir string) (*os.Root, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(dir)
+}
+
+// openWithoutLinks is openTop for a full path that must not lead through a link.
+// It opens each folder from the one above it, so nobody can put a link there
+// after it looked.
+func openWithoutLinks(dir string) (*os.Root, error) {
+	done := filepath.VolumeName(dir) + string(filepath.Separator)
+	at, err := os.OpenRoot(done)
+	if err != nil {
+		return nil, err
+	}
+	for name := range strings.SplitSeq(strings.TrimPrefix(dir, done), string(filepath.Separator)) {
+		if name == "" { // dir is the top of the disk
+			continue
+		}
+		done = filepath.Join(done, name)
+		next, err := makeAndOpen(at, name)
+		at.Close() //nolint:errcheck // nothing is written to it
+		if err != nil {
+			return nil, fmt.Errorf("%s %w", done, err)
+		}
+		at = next
+	}
+	return at, nil
+}
+
+// makeAndOpen opens a folder in at, and makes it if it's missing. Its errors
+// follow the folder's name.
+func makeAndOpen(at *os.Root, name string) (*os.Root, error) {
+	there, err := at.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		err = at.Mkdir(name, 0o700)
+	} else if err == nil && there.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("is a link, which could lead somewhere else than an administrator approved: name the folder that it leads to")
+	}
+	if err == nil {
+		at, err = openFolder(at, name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("can't be opened: %w", err)
+	}
+	return at, nil
+}
+
+func isEmpty(folder *os.Root) (bool, error) {
+	f, err := folder.Open(".")
+	if err != nil {
+		return false, err
+	}
+	defer f.Close() //nolint:errcheck // only read from
+	_, err = f.Readdirnames(1)
+	if errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	return false, err
 }
 
 // err returns what was noted, or nil.
@@ -246,7 +320,7 @@ func (o *restoring) folder(ctx context.Context, at *os.Root, rel string, e *snap
 	}
 	wg.Wait()
 	o.later(&o.details, rel, func(ctx context.Context, at *os.Root) {
-		err := setDetails(itself{at}, e)
+		err := o.setDetails(itself{at}, e)
 		o.noDetails(ctx, rel, errors.Join(err, at.Chtimes(".", e.ModTime.ToTime(), e.ModTime.ToTime())))
 	})
 }
@@ -427,7 +501,7 @@ func (o *restoring) file(ctx context.Context, at *os.Root, rel string, e *snapsh
 	}
 	var noDetails error
 	if err == nil {
-		noDetails = setDetails(f, e)
+		noDetails = o.setDetails(f, e)
 	}
 	err = errors.Join(err, f.Close())
 	if err == nil {
@@ -488,14 +562,18 @@ func (f itself) Chown(uid, gid int) error     { return f.at.Lchown(".", uid, gid
 func (f itself) Chmod(mode os.FileMode) error { return f.at.Chmod(".", mode) }
 
 // setDetails gives an open file or folder its owner and permissions.
-func setDetails(f interface {
+func (o *restoring) setDetails(f interface {
 	Stat() (os.FileInfo, error)
 	Chown(uid, gid int) error
 	Chmod(mode os.FileMode) error
 }, e *snapshot.DirEntry,
 ) error {
-	var noOwner error
+	var noOwner, noRights error
 	mode := os.FileMode(e.Permissions) & kfs.ModBits //nolint:gosec // Kopia made it from a FileMode
+	if rights := mode & (os.ModeSetuid | os.ModeSetgid); o.noRights && rights != 0 {
+		mode &^= rights
+		noRights = errNoRights
+	}
 	if restoreOwners {
 		if noOwner = f.Chown(int(e.UserID), int(e.GroupID)); noOwner != nil {
 			// Someone else's program must not run with the rights of root.
@@ -506,7 +584,7 @@ func setDetails(f interface {
 	if err == nil && st.Mode()&kfs.ModBits != mode {
 		err = f.Chmod(mode)
 	}
-	return errors.Join(noOwner, err)
+	return errors.Join(noOwner, noRights, err)
 }
 
 // checkName returns an error if a file with that name would end up somewhere

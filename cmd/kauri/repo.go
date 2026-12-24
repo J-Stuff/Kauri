@@ -18,6 +18,7 @@ import (
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
+	"github.com/j-stuff/kauri/internal/elevate"
 	"github.com/j-stuff/kauri/internal/privatedir"
 )
 
@@ -55,7 +56,7 @@ func (t *targetFlags) request(name string) (api.NewRepository, error) {
 			return r, err
 		}
 		r.Credentials.SMBUser = t.smbUser
-		r.Credentials.SMBPassword, err = askPassword("Password of " + t.smbUser + ": ")
+		r.Credentials.SMBPassword, err = askPassword(elevate.SMBPassword, "Password of "+t.smbUser+": ")
 		return r, err
 	case t.s3.Endpoint == "" || t.s3.Bucket == "":
 		return r, fmt.Errorf("%w: say where the repository is, with --path or with --s3-endpoint and --s3-bucket", errUsage)
@@ -69,10 +70,10 @@ func (t *targetFlags) request(name string) (api.NewRepository, error) {
 	}
 	r.Target.S3 = &t.s3
 	var err error
-	if r.Credentials.S3AccessKey, err = askSecret("S3 access key: "); err != nil {
+	if r.Credentials.S3AccessKey, err = askSecret(elevate.S3AccessKey, "S3 access key: "); err != nil {
 		return r, err
 	}
-	r.Credentials.S3SecretKey, err = askSecret("S3 secret key: ")
+	r.Credentials.S3SecretKey, err = askSecret(elevate.S3SecretKey, "S3 secret key: ")
 	return r, err
 }
 
@@ -95,7 +96,10 @@ func repoCreate(args []string) error {
 	}
 	kit, err := call(o, api.CreateRepository, req)
 	if err != nil {
-		return errors.Join(err, file.Close(), os.Remove(file.Name()))
+		if file != nil {
+			err = errors.Join(err, file.Close(), os.Remove(file.Name()))
+		}
+		return err
 	}
 	if err := saveKit(file, kit); err != nil {
 		return fmt.Errorf("the repository was made, but its recovery kit wasn't saved: %w\nTry: kauri repo kit %s --kit FILE", err, names[0])
@@ -133,9 +137,14 @@ func repoConfirm(args []string) error {
 // confirm asks for one group of the recovery key, which shows that someone can
 // read the kit.
 func confirm(o *options, name string, group int) error {
-	fmt.Printf("Move the recovery kit off this computer, or print it. Then open that copy.\n")
-	for {
-		typed, err := ask(fmt.Sprintf("Type group %d of its recovery key: ", group))
+	askGroup := func(string) (string, error) { return ask(fmt.Sprintf("Type group %d of its recovery key: ", group)) }
+	if window != nil {
+		askGroup = func(problem string) (string, error) { return window.AskKitGroup(group, problem) }
+	} else {
+		fmt.Printf("Move the recovery kit off this computer, or print it. Then open that copy.\n")
+	}
+	for problem := ""; ; {
+		typed, err := askGroup(problem)
 		if err != nil {
 			return fmt.Errorf("repository %s can't be used until its recovery kit is confirmed: %w\nTo do that later: kauri repo confirm %s", name, err, name)
 		}
@@ -144,7 +153,9 @@ func confirm(o *options, name string, group int) error {
 			fmt.Printf("Repository %s is ready to use.\n", name)
 			return nil
 		}
-		fmt.Println(plain(err.Error()))
+		if problem = err.Error(); window == nil {
+			fmt.Println(plain(problem))
+		}
 	}
 }
 
@@ -159,7 +170,7 @@ func repoConnect(args []string) error {
 	if err != nil {
 		return err
 	}
-	if req.RecoveryKey, err = askSecret("Recovery key: "); err != nil {
+	if req.RecoveryKey, err = askSecret(elevate.RecoveryKey, "Recovery key: "); err != nil {
 		return err
 	}
 	if _, err := call(o, api.ConnectRepository, req); err != nil {
@@ -207,8 +218,15 @@ func repoForget(args []string) error {
 }
 
 // newKitFile creates the file for a recovery kit. It never replaces a file,
-// which could be the only kit of another repository.
+// which could be the only kit of another repository. There is no file for a
+// window, which saves the kit itself.
 func newKitFile(path string) (*os.File, error) {
+	if window != nil {
+		if path != "" {
+			return nil, fmt.Errorf("%w: a window saves the recovery kit itself", errUsage)
+		}
+		return nil, nil
+	}
 	if path == "" {
 		return nil, fmt.Errorf("%w: say where to save the recovery kit, with --kit FILE", errUsage)
 	}
@@ -220,6 +238,9 @@ func newKitFile(path string) (*os.File, error) {
 }
 
 func saveKit(file *os.File, kit agent.Kit) error {
+	if window != nil {
+		return window.SendKit(kit)
+	}
 	_, err := io.WriteString(file, kit.Text)
 	if err == nil {
 		err = file.Sync()
@@ -242,6 +263,10 @@ func saveKit(file *os.File, kit agent.Kit) error {
 var stdin = bufio.NewReader(os.Stdin)
 
 func ask(question string) (string, error) {
+	if window != nil {
+		// Standard input is the window's channel here, not a person typing.
+		return "", errors.New("this command asks a question, so it only works in a terminal")
+	}
 	fmt.Print(question)
 	line, err := readLine()
 	return strings.TrimSpace(line), err
@@ -256,14 +281,18 @@ func readLine() (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// askSecret is ask without showing what is typed.
-func askSecret(question string) (string, error) {
-	secret, err := askPassword(question)
+// askSecret is ask without showing what is typed. A window has its own words
+// for q.
+func askSecret(q elevate.Question, question string) (string, error) {
+	secret, err := askPassword(q, question)
 	return strings.TrimSpace(secret), err
 }
 
 // askPassword is askSecret for a password, which may start or end with a space.
-func askPassword(question string) (string, error) {
+func askPassword(q elevate.Question, question string) (string, error) {
+	if window != nil {
+		return window.Ask(q)
+	}
 	fmt.Print(question)
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {

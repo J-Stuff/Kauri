@@ -12,7 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const membersGroup = "Kauri Operators"
+// MembersGroup is the name of the group.
+const MembersGroup = "Kauri Operators"
 
 // connectAccess is what a client needs: to read, to write and to see who owns the
 // pipe. GENERIC_WRITE would also let it create another end of the pipe, and

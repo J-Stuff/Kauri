@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright The Kauri Authors -->
+<policyconfig>
+  <vendor>Kauri</vendor>
+  <vendor_url>https://github.com/J-Stuff/Kauri</vendor_url>
+  <action id="io.github.j-stuff.kauri.run">
+    <description>Restore files or change backups with Kauri</description>
+    <!-- The whole command, because any program can ask for one. -->
+    <message>An administrator has to approve this: $(command_line)</message>
+    <icon_name>kauri-gui</icon_name>
+    <!-- Not auth_admin_keep: for some minutes after an approval, any program of
+         the same person could then restore over system files unseen. -->
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/kauri</annotate>
+  </action>
+</policyconfig>

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/j-stuff/kauri/internal/repo"
 	"github.com/j-stuff/kauri/internal/volume"
 )
 
@@ -88,7 +89,7 @@ func testRealSnapshot(t *testing.T, kind, disk string) {
 	}
 
 	dest := filepath.Join(t.TempDir(), "d")
-	if err := a.Restore(ctx, "repo", res.BackupID, dest, false); err != nil {
+	if err := a.Restore(ctx, "repo", res.BackupID, dest, repo.RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	docs := dest

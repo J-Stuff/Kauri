@@ -144,14 +144,25 @@ for new backups, and keep the old one for what it still has.
 
 To let people who aren't administrators see how the jobs are doing and start
 them, make a group on the computer itself, `kauri` on Linux or `Kauri Operators`
-on Windows, add them to it, and restart the service. There is no command for it
-yet: it's meant for the GUI. Any program they run can do the same, including
+on Windows, add them to it, and restart the service. Kauri's window shows the
+commands for it. Any program they run can do the same, including
 malware, so they can only start jobs whose rules keep good backups for about a
 week no matter how often a job runs, such as `--keep-daily 7`. They can still
 fill up the backup disk sooner. They can't restore, change settings or see the
 names of folders.
 
-A desktop GUI is planned.
+### The window
+
+On Linux there is also a window, in the package `kauri-gui`. It shows how the jobs
+are doing, starts them, restores files, also with only a recovery kit, and sets up
+backups. It needs an Intel or AMD processor, and Qt 6.4 or later, such as in
+Debian 12, Ubuntu 24.04 and Fedora. For everything else, such as leaving files out,
+use the command line. There is no installer with it for Windows yet.
+
+The window never has administrator rights itself. For each thing that needs them,
+it starts one `kauri` command, and an administrator has to approve that. The
+question shows the whole command, so read it: any program you run can ask for the
+same. Passwords and recovery keys are never in it.
 
 ## Build and test
 
@@ -176,6 +187,7 @@ Some tests are skipped unless you turn them on with an environment variable:
 | `KAURI_TEST_SNAPSHOTS` | Folders on disks that can make snapshots, such as `btrfs=/mnt/a:lvm=/mnt/b:zfs=/mnt/c`. The test makes and deletes files and snapshots there. Linux only, and needs root. |
 | `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests, one of which installs a temporary Windows service. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the tests that log in to it, two of them from a Windows service. Windows only, and needs an administrator prompt. |
+| `KAURI_TEST_PKEXEC` | `yes` or `no`: what polkit is set up to answer without asking anyone. Runs the test that starts `kauri` as the window does. Linux only, and needs the `kauri` and `kauri-gui` packages. |
 | `KAURI_TEST_MOUNTED_SHARE` | A folder that a file share is mounted on. Runs the test that backs up to it. |
 | `KAURI_TEST_BIG` | How many small files to use, at least 1000. Runs a test that backs up that many files and one very large one (44 KB for each small file), changes some and restores them, and prints times and memory use. 100000 needs about 11 GB of free disk space. Also needs `KAURI_STOCK_KOPIA`. |
 | `KAURI_TEST_LONG` | A duration such as `45m`. Runs a test of a backup over a slow connection that lasts longer than that, with a checkpoint at that point. Also needs one of the S3 servers. |
@@ -184,6 +196,23 @@ CI runs all of them. MinIO, big and long backups, and installing on more Linux
 distributions have their own workflow, which runs once a week, by hand, and for
 changes to its own files.
 
+### The window
+
+`cmd/kauri-gui` is the only part that needs CGO, a C++ compiler and Qt 6.4 or
+later (`qt6-base-dev` on Debian and Ubuntu), so it's only built when you ask for
+it. The first build takes long, because the bindings to Qt are large:
+
+```sh
+go build -tags qt ./cmd/kauri-gui
+go test -tags qt ./cmd/kauri-gui
+go test -tags qt ./cmd/kauri-gui -args -pictures=FOLDER
+```
+
+The tests don't open windows on your screen. The last command saves pictures of
+each one. To try the window without installing Kauri, start it with
+`-test-kauri PATH`, the full path of a `kauri` program. That runs commands without
+asking for approval, so without administrator rights.
+
 ### Installers
 
 `packaging/build.sh VERSION linux|windows ARCH` puts installers in `dist/`. It
@@ -191,7 +220,8 @@ needs [go-licenses](https://github.com/google/go-licenses), and
 [nfpm](https://nfpm.goreleaser.com) for the `.deb` and `.rpm` packages or
 [WiX 5](https://wixtoolset.org) for the `.msi`, which can only be built on
 Windows. CI installs, upgrades and uninstalls them with
-`packaging/test-install.sh`. Pushing a tag such as `v0.1.0-beta.1` publishes a
+`packaging/test-install.sh`. `packaging/build-gui.sh VERSION` makes the packages of
+the window for Linux. Pushing a tag such as `v0.1.0-beta.1` publishes a
 pre-release.
 
 ### Module path

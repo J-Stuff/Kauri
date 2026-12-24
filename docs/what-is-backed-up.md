@@ -17,6 +17,10 @@ out. It still counts as done then, also for a script that looks at the exit code
 - **Empty parts of sparse files.** A file that is 1 TB long but mostly empty, such
   as a virtual disk, is read and restored at its full length. The empty parts take
   almost no space in the backup, but such a file is slow, and other jobs wait for it.
+- **Setuid and setgid marks, when an administrator only approved the restore**, in
+  Kauri's window or through `pkexec`. They let a program run with more rights than
+  those of whoever starts it. Kauri names the files that lost them. A restore with
+  `sudo kauri` in a terminal keeps them.
 - **Sockets, named pipes and devices** on Linux. They have no contents. Kauri leaves
   them out without a message.
 - **Folders whose names start with `.kauri-snap-`.** Kauri uses them for its own

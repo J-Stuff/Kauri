@@ -56,6 +56,8 @@ type RestoreRequest struct {
 	BackupID   string `json:"backupID"`
 	Folder     string `json:"folder"`
 	Overwrite  bool   `json:"overwrite,omitempty"`
+
+	ForSomeoneElse bool `json:"forSomeoneElse,omitempty"` // see repo.RestoreOptions
 }
 
 // CheckRequest checks the backups in a repository. See repo.Repo.Check for Full.
@@ -99,7 +101,8 @@ func newMux(a *agent.Agent) *http.ServeMux {
 	handle(mux, RecoveryKit, func(_ context.Context, r Name) (agent.Kit, error) { return a.RecoveryKit(r.Name) })
 	handle(mux, ListBackups, func(ctx context.Context, r Name) ([]repo.Backup, error) { return a.Backups(ctx, r.Name) })
 	handle(mux, Restore, func(ctx context.Context, r RestoreRequest) (None, error) {
-		return None{}, a.Restore(ctx, r.Repository, r.BackupID, r.Folder, r.Overwrite)
+		return None{}, a.Restore(ctx, r.Repository, r.BackupID, r.Folder,
+			repo.RestoreOptions{Overwrite: r.Overwrite, ForSomeoneElse: r.ForSomeoneElse})
 	})
 	handle(mux, Check, func(ctx context.Context, r CheckRequest) (repo.CheckResult, error) {
 		if r.AcceptMissing {

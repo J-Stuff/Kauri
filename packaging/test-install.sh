@@ -70,10 +70,7 @@ step "Back up"
 grep -oE '([0-9A-Z]{4}-){7}[0-9A-Z]{4}' kit.txt | tr - '\n' > groups.txt
 "$kauri" repo confirm disk < groups.txt
 "$kauri" job set docs --repo disk --source docs
-"$kauri" backup docs | tee backup.txt
-if [[ "$new" = *.msi ]]; then
-  grep -F "Read from a snapshot (vss)" backup.txt || fail "the backup didn't use a shadow copy"
-fi
+"$kauri" backup docs
 first=$("$kauri" backups disk | grep -oE '\b[0-9a-f]{32}\b' | head -n 1)
 
 step "Upgrade"
@@ -86,7 +83,10 @@ if [ -d /run/systemd/system ]; then
   exe=$(readlink "/proc/$(systemctl show --property MainPID --value kauri)/exe")
   [ "$exe" = "$kauri" ] || fail "the old version is still running: $exe"
 fi
-"$kauri" backup docs
+"$kauri" backup docs | tee backup.txt
+if [[ "$new" = *.msi ]]; then
+  grep -F "Read from a snapshot (vss)" backup.txt || fail "the backup didn't use a shadow copy"
+fi
 "$kauri" restore disk "$first" restored
 [ "$(cat restored/file.txt)" = "keep me" ] || fail "the restored file is different"
 

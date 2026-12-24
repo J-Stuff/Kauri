@@ -23,6 +23,7 @@ import (
 
 	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/api"
+	"github.com/j-stuff/kauri/internal/elevate"
 )
 
 const usage = `usage: kauri <command>
@@ -45,7 +46,7 @@ prompt opened with "Run as administrator".
       --s3-endpoint HOST --s3-bucket BUCKET [--s3-prefix FOLDER]
           [--s3-region REGION] [--s3-ca FILE]
 
-  kauri job set NAME --repo REPO --source FOLDER [--source FOLDER]...
+  kauri job set NAME --repo REPO --source FOLDER [--source FOLDER]... [--new]
       [--schedule "daily 02:00" | "every 6h" | manual]
       [--require-snapshot | --no-snapshot]
       [--keep-latest N] [--keep-hourly N] [--keep-daily N] [--keep-weekly N]
@@ -55,7 +56,7 @@ prompt opened with "Run as administrator".
     followed by deleting those of the same folder that no option covers.
     --keep-daily 7 keeps the last backup of each of the last 7 days that have
     one. The other periods work the same way.
-    Setting a job again replaces all of its options.
+    Setting a job again replaces all of its options. With --new that fails.
 
     Kauri reads files from a snapshot of the disk where the system can make one,
     so that programs can keep using them. Otherwise it reads them as they are.
@@ -105,14 +106,21 @@ prompt opened with "Run as administrator".
   kauri version
 
 Every command except version also takes --address, to use a service that isn't at
-the usual address.
+the usual address. With --kit there is no service, so that is refused.
 `
 
 // errUsage means the command line made no sense.
 var errUsage = errors.New("wrong usage")
 
 func main() {
-	err := run(os.Args[1:])
+	args := os.Args[1:]
+	do := run
+	if last := len(args) - 1; last >= 0 && strings.HasPrefix(args[last], elevate.Flag) {
+		channel := strings.TrimPrefix(args[last], elevate.Flag)
+		args = args[:last]
+		do = func(args []string) error { return runForWindow(channel, args) }
+	}
+	err := do(args)
 	if err == errUsage {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -128,6 +136,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if forSomeoneElse() && slices.ContainsFunc(args, misleads) {
+		return errors.New("a name with a line break or another invisible character in it can't be approved by an administrator: rename it, or run the command with sudo in a terminal")
+	}
 	commands := map[string]func([]string) error{
 		"status":       status,
 		"repo create":  repoCreate,
@@ -169,6 +180,11 @@ func newOptions() *options {
 // parse returns the arguments, and checks that there are n of them or as many as
 // one of the others. Flags can come before or after them.
 func (o *options) parse(args []string, n int, others ...int) ([]string, error) {
+	o.VisitAll(func(f *flag.Flag) {
+		if f.Name != "source" && f.Name != "exclude" {
+			f.Value = &once{Value: f.Value}
+		}
+	})
 	var found []string
 	for {
 		if err := o.Parse(args); err != nil {
@@ -183,6 +199,37 @@ func (o *options) parse(args []string, n int, others ...int) ([]string, error) {
 		return nil, errUsage
 	}
 	return found, nil
+}
+
+// once is a flag that can only be given once. All but the last would do nothing,
+// and could hide what does from whoever approves the command.
+type once struct {
+	flag.Value
+	given bool
+}
+
+func (o *once) Set(s string) error {
+	if o.given {
+		return errors.New("given twice")
+	}
+	o.given = true
+	return o.Value.Set(s)
+}
+
+// IsBoolFlag tells the flag package whether the flag goes without a value.
+func (o *once) IsBoolFlag() bool {
+	b, ok := o.Value.(interface{ IsBoolFlag() bool })
+	return ok && b.IsBoolFlag()
+}
+
+// withoutService refuses what a command with a recovery kit would ignore.
+func (o *options) withoutService() (err error) {
+	o.Visit(func(f *flag.Flag) {
+		if f.Name == "address" {
+			err = fmt.Errorf("%w: --address doesn't go with --kit, which needs no service", errUsage)
+		}
+	})
+	return err
 }
 
 // caller is one of the api package's endpoints.
@@ -209,11 +256,15 @@ func cancellable(do func(context.Context) error) error {
 	if !signal.Ignored(syscall.SIGHUP) {
 		signals = append(signals, syscall.SIGHUP)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), signals...)
+	base, cancelled := context.Background(), errors.New("cancelled")
+	if window != nil {
+		base, cancelled = window.Context(), elevate.ErrStopped
+	}
+	ctx, stop := signal.NotifyContext(base, signals...)
 	defer stop()
 	err := do(ctx)
 	if ctx.Err() != nil && !errors.Is(err, agent.ErrLeftBehind) {
-		return errors.New("cancelled")
+		return cancelled
 	}
 	return err
 }

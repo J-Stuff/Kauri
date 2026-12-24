@@ -32,6 +32,9 @@ func check(args []string) error {
 		return errUsage
 	}
 	if *kitFile != "" {
+		if err := o.withoutService(); err != nil {
+			return err
+		}
 		return useKit(*kitFile, target, func(ctx context.Context, r *repo.Repo) error {
 			res, err := r.Check(ctx, *full)
 			if err != nil {

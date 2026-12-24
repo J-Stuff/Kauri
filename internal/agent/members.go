@@ -38,9 +38,12 @@ type JobOverview struct {
 	LastStart time.Time `json:"lastStart,omitzero"`
 	LastEnd   time.Time `json:"lastEnd,omitzero"`
 	Failed    bool      `json:"failed,omitempty"`
-	Warned    bool      `json:"warned,omitempty"`
+	Warned    bool      `json:"warned,omitempty"`   // the upkeep after it failed
 	Offline   bool      `json:"offline,omitempty"`  // see Run
 	Problems  int       `json:"problems,omitempty"` // files that couldn't be backed up
+
+	SnapshotWarned bool `json:"snapshotWarned,omitempty"`
+	FilesGone      bool `json:"filesGone,omitempty"` // most files, since an earlier backup
 
 	// Its repository.
 	Damaged     bool `json:"damaged,omitempty"`     // some backups can't be restored completely
@@ -51,26 +54,34 @@ type JobOverview struct {
 
 // Overview says how the jobs are doing.
 func (a *Agent) Overview() Overview {
+	o := a.Status().Overview()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	for i := range o.Jobs {
+		o.Jobs[i].Waiting = slices.Contains(a.asked, o.Jobs[i].Name)
+	}
+	return o
+}
+
+// Overview is the part of the status that isn't only for administrators. It
+// doesn't know which jobs are waiting.
+func (s Status) Overview() Overview {
 	o := Overview{Jobs: []JobOverview{}}
-	for _, j := range a.state.Jobs {
-		v := JobOverview{
-			Name: j.Name, Repository: j.Repository, Schedule: j.Schedule,
-			Waiting: slices.Contains(a.asked, j.Name), LastSuccess: j.LastSuccess,
-		}
-		if j.Name == a.running {
-			v.Running = a.since
+	for _, j := range s.Jobs {
+		v := JobOverview{Name: j.Name, Repository: j.Repository, Schedule: j.Schedule, LastSuccess: j.LastSuccess}
+		if j.Name == s.Running {
+			v.Running = s.RunningSince
 		}
 		if l := j.Last; l != nil {
 			v.LastStart, v.LastEnd = l.Start, l.End
 			v.Failed, v.Warned, v.Offline = l.Error != "", l.Warning != "", l.Offline
 			for _, r := range l.Results {
 				v.Problems += r.ProblemCount
-				v.Warned = v.Warned || r.FilesBefore > 0
+				v.SnapshotWarned = v.SnapshotWarned || r.Warning != ""
+				v.FilesGone = v.FilesGone || r.FilesBefore > 0
 			}
 		}
-		if r := a.state.repository(j.Repository); r != nil {
+		if r := s.repository(j.Repository); r != nil {
 			v.Damaged, v.CheckFailed = len(r.Checks.Damaged()) > 0, r.Checks.Failed != nil
 		}
 		o.Jobs = append(o.Jobs, v)

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright The Kauri Authors
+[Desktop Entry]
+Type=Application
+Name=Kauri
+GenericName=Backup
+Comment=Back up and restore files
+Exec=kauri-gui
+Icon=kauri-gui
+Categories=System;Utility;Archiving;
+Keywords=backup;restore;
+StartupWMClass=kauri-gui

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/j-stuff/kauri/internal/repo"
 )
 
 // fileServer stands in for Windows and a file server. Its shares are the
@@ -105,7 +107,7 @@ func TestFileShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.wantLoggedOut("Backups")
-	if err := a.Restore(ctx, "nas", run.Results[0].BackupID, filepath.Join(t.TempDir(), "out"), false); err != nil {
+	if err := a.Restore(ctx, "nas", run.Results[0].BackupID, filepath.Join(t.TempDir(), "out"), repo.RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	s.wantLoggedOut("Restore")
@@ -228,7 +230,7 @@ func roundTrip(t *testing.T, a *Agent, target Target, cred Credentials) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "out")
-	if err := a.Restore(ctx, "nas", run.Results[0].BackupID, out, false); err != nil {
+	if err := a.Restore(ctx, "nas", run.Results[0].BackupID, out, repo.RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	restored := filepath.Join(out, "f.txt")
