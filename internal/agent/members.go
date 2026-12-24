@@ -42,6 +42,10 @@ type JobOverview struct {
 	Offline   bool      `json:"offline,omitempty"`  // see Run
 	Problems  int       `json:"problems,omitempty"` // files that couldn't be backed up
 
+	// Its repository.
+	Damaged     bool `json:"damaged,omitempty"`     // some backups can't be restored completely
+	CheckFailed bool `json:"checkFailed,omitempty"` // nobody knows whether they can
+
 	LastSuccess time.Time `json:"lastSuccess,omitzero"`
 }
 
@@ -65,6 +69,9 @@ func (a *Agent) Overview() Overview {
 				v.Problems += r.ProblemCount
 				v.Warned = v.Warned || r.FilesBefore > 0
 			}
+		}
+		if r := a.state.repository(j.Repository); r != nil {
+			v.Damaged, v.CheckFailed = len(r.Checks.Damaged()) > 0, r.Checks.Failed != nil
 		}
 		o.Jobs = append(o.Jobs, v)
 	}

@@ -322,7 +322,7 @@ func TestForgettingARepositoryDeletesItsCache(t *testing.T) {
 	for _, r := range a.Status().Repositories {
 		ids[r.Name] = r.ID
 	}
-	for _, use := range []string{"backup", "restore"} {
+	for _, use := range []string{"backup", "restore", "check"} {
 		writeFile(t, filepath.Join(a.dir, "cache", use, ids["gone"]+".config"), "secret")
 	}
 	if err := a.RemoveJob("gone"); err != nil {
