@@ -24,7 +24,6 @@ import (
 
 	"github.com/j-stuff/kauri/internal/recoverykey"
 	"github.com/j-stuff/kauri/internal/volume"
-	"github.com/kopia/kopia/fs/localfs"
 	kopia "github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/blob/filesystem"
@@ -109,6 +108,12 @@ type Backup struct {
 	FilesBefore int
 	Before      time.Time
 
+	// OnlineOnly are those of the ProblemCount entries that a cloud service has,
+	// but this computer doesn't. They aren't in Problems. Changed are files that
+	// a program changed while they were read, so the copy may be half-changed.
+	// Only Backup sets these two.
+	OnlineOnly, Changed Paths
+
 	// Live lists the full paths of the folders that were read without the snapshot, because it
 	// doesn't have them. Only Backup sets it.
 	Live []string
@@ -116,6 +121,12 @@ type Backup struct {
 
 // Problem is a file or folder that could not be backed up.
 type Problem struct{ Path, Message string }
+
+// Paths names the first few of a number of files, from the source folder on.
+type Paths struct {
+	Count int      `json:"count"`
+	First []string `json:"first"`
+}
 
 // BackupOptions changes how a backup is made.
 type BackupOptions struct {
@@ -294,13 +305,14 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 	if err := CheckSource(resolved); err != nil {
 		return Backup{}, err
 	}
-	dir, err := localfs.Directory(resolved)
+	in := new(reading)
+	dir, err := openDir(resolved, in, true)
 	if err != nil {
 		return Backup{}, err
 	}
 	live := new(liveFolders)
 	if opt.Snapshot != nil {
-		f, err := openFrozen(opt.Snapshot, dir.Name())
+		f, err := openFrozen(opt.Snapshot, dir.Name(), in)
 		if err != nil {
 			return Backup{}, fmt.Errorf("%w: %w", ErrSnapshotFailed, err)
 		}
@@ -319,10 +331,15 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		// of each month reads every file.
 		month := func(t time.Time) string { return t.UTC().Format("2006-01") }
 		previous = slices.DeleteFunc(previous, func(m *snapshot.Manifest) bool {
-			return month(m.StartTime.ToTime()) != month(w.Time())
+			if month(m.StartTime.ToTime()) == month(w.Time()) {
+				return false
+			}
+			in.remember(w, m)
+			return true
 		})
 		u := upload.NewUploader(keepBackups{w})
 		u.CheckpointInterval = checkpointInterval
+		u.Progress = in
 		defer context.AfterFunc(ctx, u.Cancel)()
 
 		man, err = u.Upload(ctx, dir, backupPolicy(opt), si, previous...)
@@ -364,6 +381,7 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 		f := toBackup(fuller)
 		b.FilesBefore, b.Before = f.Files, f.Start
 	}
+	in.describe(&b)
 	return b, nil
 }
 
@@ -455,11 +473,9 @@ func openStorage(ctx context.Context, cfg Config, create bool) (blob.Storage, er
 		return nil, err
 	}
 	if !create {
-		if err := checkLayout(path); err != nil {
-			return nil, err
-		}
+		return newGuardedFolder(ctx, &filesystem.Options{Path: path}, false)
 	}
-	st, err := filesystem.New(ctx, &filesystem.Options{Path: path}, create)
+	st, err := filesystem.New(ctx, &filesystem.Options{Path: path}, true)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, path)
 	}

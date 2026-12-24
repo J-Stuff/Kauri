@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/j-stuff/kauri/internal/agent"
+	"github.com/j-stuff/kauri/internal/repo"
 )
 
 func build(t *testing.T) string {
@@ -304,6 +305,32 @@ func TestTwoServicesDoNotShareAFolder(t *testing.T) {
 	unlock()
 }
 
+func TestFileNotes(t *testing.T) {
+	r := agent.Result{
+		ProblemCount: 5,
+		Problems:     []repo.Problem{{Path: "a\x1b", Message: "locked"}},
+		OnlineOnly:   repo.Paths{Count: 3, First: []string{"b", "c\x1b"}},
+		Changed:      repo.Paths{Count: 1, First: []string{"d"}},
+	}
+	want := []string{
+		"2 files or folders were left out:", `  "a\x1b": locked`, "  and 1 more",
+		"3 files or folders were left out because they are only online. To back them up, have OneDrive, or the program they belong to, keep them on this computer:",
+		"  b", `  "c\x1b"`, "  and 1 more",
+		"1 files changed while they were read, so their copies may be half-changed. The next backup reads them again:",
+		"  d",
+	}
+	if got := fileNotes(r); !slices.Equal(got, want) {
+		t.Errorf("notes are\n%q, want\n%q", got, want)
+	}
+	if got := fileNotes(agent.Result{}); got != nil {
+		t.Errorf("a good backup has notes: %q", got)
+	}
+	const short = "ok, but 5 files or folders were left out (3 are only online); 1 files changed while they were read"
+	if got := outcome(agent.Run{Results: []agent.Result{r}}); got != short {
+		t.Errorf("status shows %q, want %q", got, short)
+	}
+}
+
 func TestFromFirstRunToRestore(t *testing.T) {
 	c := startService(t)
 	for _, dir := range []string{"target", "docs"} {
@@ -539,7 +566,11 @@ func TestRecoveryKitFile(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("the kit has mode %04o, want 0600", info.Mode().Perm())
 	}
-	c.must("", "repo", "kit", "three", "--kit", "copy.txt")
+	// An administrator prompt can be in another folder than people think.
+	out := c.must("", "repo", "kit", "three", "--kit", "copy.txt")
+	if full := filepath.Join(filepath.Base(c.dir), "copy.txt"); !strings.Contains(out, full) {
+		t.Errorf("the output doesn't say where %s is:\n%s", full, out)
+	}
 	one, _ := os.ReadFile(filepath.Join(c.dir, "three.txt"))
 	two, _ := os.ReadFile(filepath.Join(c.dir, "copy.txt"))
 	if len(one) == 0 || !bytes.Equal(one, two) {

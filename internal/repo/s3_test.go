@@ -14,11 +14,14 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/j-stuff/kauri/internal/agent"
 	"github.com/j-stuff/kauri/internal/recoverykey"
 	"github.com/j-stuff/kauri/internal/repo"
 	"github.com/minio/minio-go/v7"
@@ -497,4 +500,87 @@ func TestS3RestoreOfDamagedRepositoryFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestS3RecoveryKitWorksWithStockKopia types the commands of a recovery kit, as
+// TestRecoveryKitWorksWithStockKopia in internal/agent does for a folder.
+func TestS3RecoveryKitWorksWithStockKopia(t *testing.T) {
+	t.Parallel()
+	tool := os.Getenv("KAURI_STOCK_KOPIA")
+	if tool == "" {
+		t.Skip("KAURI_STOCK_KOPIA is not set")
+	}
+	s := s3ForTest(t)
+	cfg := s.newBucket(t)
+	ctx := context.Background()
+	a, err := agent.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := a.CreateRepository(ctx, "cloud",
+		agent.Target{S3: &agent.S3Target{Endpoint: cfg.S3.Endpoint, Bucket: cfg.S3.Bucket, Prefix: cfg.S3.Prefix, RootCA: string(s.ca)}},
+		agent.Credentials{S3AccessKey: s.accessKey, S3SecretKey: s.secretKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inKit := func(pattern string) string {
+		t.Helper()
+		found := regexp.MustCompile(pattern).FindStringSubmatch(made.Text)
+		if found == nil {
+			t.Fatalf("no %s in the kit", pattern)
+		}
+		return found[1]
+	}
+	key, err := recoverykey.Parse(inKit(`Recovery key: +(\S+)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := repo.Open(ctx, cfg, inKit(`Repository ID: +(\S+)`), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := sourceTree(t)
+	backup(t, r, src)
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var commands []string
+	for line := range strings.Lines(made.Text) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "kopia ") {
+			commands = append(commands, line)
+		}
+	}
+	if len(commands) != 3 {
+		t.Fatalf("the kit has %d commands, want connect, list and restore", len(commands))
+	}
+	dir, dest := t.TempDir(), filepath.Join(t.TempDir(), "restored")
+	write(t, filepath.Join(dir, "ca.pem"), s.ca) // the kit says to put it there
+	// Nothing here needs quoting, so this works without a shell.
+	id := ""
+	for i, line := range commands {
+		fill := strings.NewReplacer("SECRET-KEY", s.secretKey, "ACCESS-KEY", s.accessKey, "BACKUP-ID", id, "FOLDER", dest)
+		var args []string
+		for _, word := range strings.Fields(line)[1:] {
+			args = append(args, fill.Replace(word))
+		}
+		cmd := exec.Command(tool, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"KOPIA_PASSWORD="+key.Reveal(), // typed at a prompt in real life
+			"KOPIA_CHECK_FOR_UPDATES=false",
+			"KOPIA_CONFIG_PATH="+filepath.Join(dir, "kopia.config"),
+			"KOPIA_LOG_DIR="+filepath.Join(dir, "logs"),
+			"KOPIA_CACHE_DIRECTORY="+filepath.Join(dir, "cache"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", line, err, out)
+		}
+		if i == 1 {
+			if id = regexp.MustCompile(`\bk[0-9a-f]{32}\b`).FindString(string(out)); id == "" {
+				t.Fatalf("no backup ID in the list:\n%s", out)
+			}
+		}
+	}
+	assertSameTreeFromKopia(t, src, dest)
 }

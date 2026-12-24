@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/j-stuff/kauri/internal/repo"
 	"github.com/j-stuff/kauri/internal/volume"
 )
 
@@ -82,6 +84,15 @@ func TestJobUsesASnapshot(t *testing.T) {
 	}
 	if s.released != 1 {
 		t.Errorf("the snapshot was released %d times", s.released)
+	}
+}
+
+func TestResultHasTheBackupsNotes(t *testing.T) {
+	online, changed := repo.Paths{Count: 1, First: []string{"a"}}, repo.Paths{Count: 2, First: []string{"b", "c"}}
+	var res Result
+	res.fill(repo.Backup{OnlineOnly: online, Changed: changed})
+	if !reflect.DeepEqual(res.OnlineOnly, online) || !reflect.DeepEqual(res.Changed, changed) {
+		t.Errorf("result = %+v", res)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fileServer stands in for Windows and a file server. Its shares are the
@@ -210,7 +211,15 @@ func roundTrip(t *testing.T, a *Agent, target Target, cred Credentials) {
 		t.Fatal(err)
 	}
 	source := t.TempDir()
-	writeFile(t, filepath.Join(source, "f.txt"), "over the network")
+	file := filepath.Join(source, "f.txt")
+	writeFile(t, file, "over the network")
+	if err := errors.Join(os.Chmod(file, 0o440), os.Chtimes(file, time.Time{}, time.Date(2020, 2, 29, 12, 34, 56, 0, time.UTC))); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := a.SetJob(Job{Name: "docs", Repository: "nas", Sources: []string{source}}); err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +231,14 @@ func roundTrip(t *testing.T, a *Agent, target Target, cred Credentials) {
 	if err := a.Restore(ctx, "nas", run.Results[0].BackupID, out, false); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(out, "f.txt")); err != nil || string(got) != "over the network" {
+	restored := filepath.Join(out, "f.txt")
+	if got, err := os.ReadFile(restored); err != nil || string(got) != "over the network" {
 		t.Errorf("restored %q, %v", got, err)
+	}
+	if got, err := os.Stat(restored); err != nil {
+		t.Error(err)
+	} else if got.Mode() != want.Mode() || !got.ModTime().Equal(want.ModTime()) {
+		t.Errorf("restored with %v, %v, want %v, %v", got.Mode(), got.ModTime(), want.Mode(), want.ModTime())
 	}
 }
 

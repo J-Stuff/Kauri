@@ -26,6 +26,17 @@ func newGuardedFolder(ctx context.Context, opt *filesystem.Options, create bool)
 	if w == nil {
 		return nil, errors.New("a folder can only be opened with a watch")
 	}
+	// Kopia reads its layout file when it first needs it, and writes one if it's
+	// missing. Have it do that here, between two checks, and not in a folder left
+	// behind later. The first keeps it from writing to another folder, and the
+	// second from using the layout of one.
+	g := guardedFolder{w: w, path: opt.Path}
+	if err := g.check(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkLayout(opt.Path); err != nil {
+		return nil, err
+	}
 	st, err := filesystem.New(ctx, opt, create)
 	if err != nil {
 		return nil, err
@@ -34,10 +45,12 @@ func newGuardedFolder(ctx context.Context, opt *filesystem.Options, create bool)
 	if !ok {
 		return nil, fmt.Errorf("%T doesn't say where its files are", st)
 	}
-	g := guardedFolder{st, w, opt.Path, files}
-	// Kopia reads its layout file when it first needs it, and writes one if it's
-	// missing. Have it do that now, not in a folder left behind later.
-	if _, err := g.fileOf(ctx, "p"); err != nil {
+	g.Storage, g.files = st, files
+	_, err = g.fileOf(ctx, "p")
+	if lost := g.check(ctx); lost != nil {
+		return nil, lost
+	}
+	if err != nil {
 		return nil, err
 	}
 	return g, nil
@@ -90,22 +103,7 @@ func (g guardedFolder) PutBlob(ctx context.Context, id blob.ID, data blob.Bytes,
 	if err != nil {
 		return err
 	}
-	const attempts = 3
-	for i := 1; ; i++ {
-		err = g.write(path, data)
-		if err == nil || i == attempts || g.w.dead.Err() != nil || !mayPass(err) {
-			break
-		}
-		select {
-		case <-time.After(time.Duration(i) * 200 * time.Millisecond):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	if lost := g.check(ctx); lost != nil {
-		return lost // the disk that has the file is gone
-	}
-	if err != nil {
+	if err := g.try(ctx, 3, func(root *os.Root) error { return g.write(root, path, data) }); err != nil {
 		return err
 	}
 	full := filepath.Join(g.path, path)
@@ -142,8 +140,29 @@ func mayPass(err error) bool {
 		!errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrExist)
 }
 
-// write stores a file in the folder, if that holds the expected repository.
-func (g guardedFolder) write(path string, data blob.Bytes) (err error) {
+// try opens the folder and changes something in it, up to a number of times.
+func (g guardedFolder) try(ctx context.Context, attempts int, change func(*os.Root) error) error {
+	var err error
+	for i := 1; ; i++ {
+		err = g.change(change)
+		if err == nil || i == attempts || g.w.dead.Err() != nil || !mayPass(err) {
+			break
+		}
+		select {
+		case <-time.After(time.Duration(i) * 200 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if lost := g.check(ctx); lost != nil {
+		return lost // the disk that was changed is gone
+	}
+	return err
+}
+
+// change opens the folder and calls change if it holds the expected repository.
+// Whatever happens to the disk after that, root is still the same folder.
+func (g guardedFolder) change(change func(root *os.Root) error) error {
 	root, err := os.OpenRoot(g.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = fmt.Errorf("%w: %s", ErrTargetMissing, g.path)
@@ -165,7 +184,11 @@ func (g guardedFolder) write(path string, data blob.Bytes) (err error) {
 		return lost
 	}
 	afterCheck()
+	return change(root)
+}
 
+// write stores a file in the folder.
+func (g guardedFolder) write(root *os.Root, path string, data blob.Bytes) error {
 	temp := path + ".tmp." + strings.ToLower(rand.Text()) // Kopia ignores names without .f at the end
 	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -193,16 +216,19 @@ func (g guardedFolder) write(path string, data blob.Bytes) (err error) {
 	return err
 }
 
-// DeleteBlob needs no open folder: one left behind has nothing to delete.
+// DeleteBlob is like PutBlob: another repository can have a file with the same
+// name. Kopia tries ten times too.
 func (g guardedFolder) DeleteBlob(ctx context.Context, id blob.ID) error {
-	if err := g.check(ctx); err != nil {
+	path, err := g.fileOf(ctx, id)
+	if err != nil {
 		return err
 	}
-	err := g.Storage.DeleteBlob(ctx, id)
-	if lost := g.check(ctx); lost != nil {
-		return lost
-	}
-	return err
+	return g.try(ctx, 10, func(root *os.Root) error {
+		if err := root.Remove(path); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
 }
 
 // ListBlobs also gives up if the folder can't be listed. It has been tried

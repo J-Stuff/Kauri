@@ -62,7 +62,8 @@ prompt opened with "Run as administrator".
     --require-snapshot makes the backup fail instead.
 
     --exclude leaves files out, with patterns like those in a .gitignore file.
-    Quote them, use / between folders, and mind upper and lower case:
+    Quote them, use / between folders, and mind upper and lower case. On Linux,
+    use single quotes: a double-quoted ! can fail there.
       "*.tmp"    these files, in every folder
       "cache/"   every folder with this name
       "/cache"   only the one directly in the source folder

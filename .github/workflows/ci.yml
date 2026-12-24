@@ -306,6 +306,7 @@ jobs:
           prove ./cmd/kauri . -skip '^TestBigBackup$' # it has its own job, in weekly.yml
           if [ "$RUNNER_OS" = Windows ]; then
             prove ./internal/repo '^TestVSS'
+            prove ./internal/repo '^TestCloud'
             prove ./internal/volume '^(TestVSS|TestIdentifyAndFind$)'
             prove ./internal/smb '^TestLocalSystemService'
             prove ./internal/agent '^TestWindowsFileShare$'

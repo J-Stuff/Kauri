@@ -69,4 +69,5 @@ func (r *Result) fill(b repo.Backup) {
 	r.BackupID, r.Files, r.Bytes, r.Live = b.ID, b.Files, b.Bytes, b.Live
 	r.ProblemCount, r.Problems = b.ProblemCount, b.Problems
 	r.FilesBefore, r.Before = b.FilesBefore, b.Before
+	r.OnlineOnly, r.Changed = b.OnlineOnly, b.Changed
 }

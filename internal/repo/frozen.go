@@ -23,6 +23,7 @@ type frozenDir struct {
 	rel  string // from the source folder
 	name string
 	live *liveFolders
+	in   *reading
 }
 
 // liveFolders collects what was read without a snapshot.
@@ -49,9 +50,9 @@ func (l *liveFolders) paths(source string) (list []string) {
 	return list
 }
 
-func openFrozen(snap *volume.Snapshot, name string) (frozenDir, error) {
-	dir, err := localfs.Directory(snap.Path)
-	return frozenDir{Directory: dir, snap: snap, name: name, live: new(liveFolders)}, err
+func openFrozen(snap *volume.Snapshot, name string, in *reading) (frozenDir, error) {
+	dir, err := openDir(snap.Path, in, false)
+	return frozenDir{Directory: dir, snap: snap, name: name, live: new(liveFolders), in: in}, err
 }
 
 // Name is the real folder's name, which the snapshot's may differ from.
@@ -70,20 +71,21 @@ func (d frozenDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
 	if err != nil {
 		return nil, err
 	}
-	return frozenIterator{it, d}, nil
+	return childIterator{it, d.child}, nil
 }
 
-type frozenIterator struct {
+// childIterator replaces each entry by what child returns for it.
+type childIterator struct {
 	fs.DirectoryIterator
-	dir frozenDir
+	child func(fs.Entry) fs.Entry
 }
 
-func (it frozenIterator) Next(ctx context.Context) (fs.Entry, error) {
+func (it childIterator) Next(ctx context.Context) (fs.Entry, error) {
 	e, err := it.DirectoryIterator.Next(ctx)
 	if e == nil || err != nil {
 		return nil, err
 	}
-	return it.dir.child(e), nil
+	return it.child(e), nil
 }
 
 func (d frozenDir) child(e fs.Entry) fs.Entry {
@@ -93,7 +95,7 @@ func (d frozenDir) child(e fs.Entry) fs.Entry {
 		if err != nil {
 			return missing{e, err}
 		}
-		switch now := now.(type) {
+		switch now := d.in.entry(now, rel, true, nil).(type) {
 		case fs.Directory:
 			return liveDir{now, d.live, rel}
 		case fs.File:
@@ -102,7 +104,7 @@ func (d frozenDir) child(e fs.Entry) fs.Entry {
 		return now
 	}
 	if dir, ok := e.(fs.Directory); ok {
-		return frozenDir{dir, d.snap, rel, e.Name(), d.live}
+		return frozenDir{dir, d.snap, rel, e.Name(), d.live, d.in}
 	}
 	return e
 }

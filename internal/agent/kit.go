@@ -92,6 +92,10 @@ later versions should work too. Then, in a terminal:
 
    {{.Login}}
 {{end}}{{if .HasCA}}   {{.CAFile}} must hold the certificate of your storage server's own authority.
+{{end}}{{if .S3}}   Put your S3 access key and secret key in place of ACCESS-KEY and SECRET-KEY.
+{{else}}   If a command isn't allowed to read the backups, start again from here with
+   administrator rights: put sudo in front of each command, or use a prompt
+   opened with "Run as administrator".
 {{end}}
    {{.Connect}}
 
@@ -122,6 +126,7 @@ func kitText(r Repository, sec secrets) string {
 		if t.RootCA != "" {
 			connect += " --root-ca-pem-path=" + caFile
 		}
+		connect += " --access-key=ACCESS-KEY --secret-access-key=SECRET-KEY"
 	}
 	login, extra := "", ""
 	if t.RootCA != "" {
