@@ -11,8 +11,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -475,4 +479,154 @@ func TestRestoreWithKit(t *testing.T) {
 	if got := g.called(3); !slices.Equal(got, want) {
 		t.Errorf("ran %s, want %s", got, want)
 	}
+}
+
+func TestSetup(t *testing.T) {
+	g := open(t, &fakeService{})
+	g.says("Nothing is being backed up yet.")
+	g.picture("empty")
+	var s *setup
+	mainthread.Wait(func() {
+		s = newSetupDialog(g.app)
+		s.Open()
+	})
+	disk, docs, file := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "kit.txt")
+	mainthread.Wait(func() { s.place.kind.SetCurrentIndex(1) })
+	g.fill("Bucket", "Our.Backups")
+	g.picture("setup-s3")
+	mainthread.Wait(func() { s.place.kind.SetCurrentIndex(0) })
+	g.fill("Folder", disk)
+	g.fill("Name of the place", "usb-disk")
+	g.picture("setup-where")
+	g.fill("Where to save the recovery kit", file)
+	g.press("Next")
+	g.says("type group 3 of its recovery key")
+	if got, err := os.ReadFile(file); err != nil || string(got) != "the kit" {
+		t.Errorf("the kit isn't saved before it has to be confirmed: %q, %v", got, err)
+	}
+	g.picture("kit")
+	g.fill("Group 3 of the recovery key", "nope")
+	g.press("Confirm")
+	g.says("That isn't group 3")
+	g.picture("kit-wrong")
+	g.fill("Group 3 of the recovery key", "K4UR")
+	g.press("Confirm")
+	g.says("What should be backed up to usb-disk?")
+	g.press("Set up")
+	g.says("can't be a name")
+	g.press("OK")
+	mainthread.Wait(func() { s.addFolder(docs) })
+	g.fill("Name of the job", "documents")
+	g.picture("setup-what")
+	g.press("Set up")
+	g.says("The backup documents is ready.")
+	g.press("Later")
+	g.idle()
+	want := []string{
+		fmt.Sprintf(`["repo" "create" "--path=%s" "usb-disk"]`, disk),
+		fmt.Sprintf(`["job" "set" "--new" "--repo=usb-disk" "--schedule=daily 12:00" "--source=%s" "--keep-daily=7" "--keep-weekly=4" "--keep-monthly=12" "documents"]`, docs),
+	}
+	if got := g.called(2); !slices.Equal(got, want) {
+		t.Errorf("ran %s, want %s", got, want)
+	}
+}
+
+// TestSetupConfirmLater checks that putting off the recovery key doesn't get
+// around it.
+func TestSetupConfirmLater(t *testing.T) {
+	g := open(t, &fakeService{})
+	g.says("Nothing is being backed up yet.")
+	g.press("Set up a backup")
+	g.fill("Folder", t.TempDir())
+	g.fill("Name of the place", "disk")
+	g.fill("Where to save the recovery kit", filepath.Join(t.TempDir(), "kit.txt"))
+	g.press("Next")
+	g.says("type group 3")
+	g.press("Later")
+	g.says("Kauri won't make backups in disk until")
+	g.picture("kit-later")
+	g.press("Confirm the kit")
+	g.fill("Group 3 of the recovery key", "K4UR")
+	g.press("Confirm")
+	g.says("What should be backed up to disk?")
+	g.press("Cancel")
+	g.idle()
+	if got := g.called(2); got[1] != `["repo" "confirm" "disk"]` {
+		t.Errorf("ran %s", got)
+	}
+}
+
+// TestRealCommand uses the real kauri command and service, from the first
+// repository to a restored file.
+func TestRealCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the service's address is made for Unix here")
+	}
+	// t.TempDir is too long for a socket's address on macOS.
+	base := must(os.MkdirTemp("/tmp", "kauri"))
+	t.Cleanup(func() { os.RemoveAll(base) })
+	kauri, address := filepath.Join(t.TempDir(), "kauri"), filepath.Join(base, "run", "kauri.sock")
+	build := exec.Command("go", "build", "-o", kauri, "../kauri")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	service := exec.Command(kauri, "service", "run", "--state="+filepath.Join(base, "state"), "--address="+address)
+	if err := service.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = service.Process.Kill()
+		_ = service.Wait()
+	})
+	for range 500 {
+		if _, err := api.GetStatus.Call(t.Context(), api.NewClient(address), api.None{}); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	disk, docs, kit := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "kit.txt")
+	if err := os.WriteFile(filepath.Join(docs, "f.txt"), []byte("version 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := openWith(t, kauri, address, members{api.NewMembersClient(address)})
+	g.says("Kauri can't show your backups yet.") // without a group
+	var s *setup
+	mainthread.Wait(func() {
+		s = newSetupDialog(g.app)
+		s.Open()
+	})
+	g.fill("Folder", disk)
+	g.fill("Name of the place", "disk")
+	g.fill("Where to save the recovery kit", kit)
+	g.press("Next")
+	g.says("of its recovery key")
+	question := mainthread.Wait2(func() string { return strings.Join(texts(front(g)), "\n") })
+	group := must(strconv.Atoi(regexp.MustCompile(`group (\d)`).FindStringSubmatch(question)[1]))
+	key := regexp.MustCompile(`\b([0-9A-Z]{4}-){7}[0-9A-Z]{4}\b`).FindString(string(must(os.ReadFile(kit))))
+	g.fill(fmt.Sprintf("Group %d of the recovery key", group), strings.Split(key, "-")[group-1])
+	g.press("Confirm")
+	g.says("What should be backed up to disk?")
+	mainthread.Wait(func() { s.addFolder(docs) })
+	g.fill("Name of the job", "docs")
+	g.press("Set up")
+	g.says("The backup docs is ready.")
+	g.press("Back up now")
+	g.says("1 files")
+	g.press("OK")
+	g.press("Show the jobs as administrator")
+	g.says("All backups are good.")
+	g.press("Restore files")
+	folder := filepath.Join(t.TempDir(), "restored")
+	g.says("Restore files from disk")
+	g.fill("Folder to restore to", folder)
+	g.press("Restore")
+	g.says("The files are in")
+	if got, err := os.ReadFile(filepath.Join(folder, "f.txt")); err != nil || string(got) != "version 1" {
+		t.Errorf("restored %q, %v", got, err)
+	}
+	g.press("Close")
+	g.press("Close")
+	g.idle()
 }

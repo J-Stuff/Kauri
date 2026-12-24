@@ -72,6 +72,7 @@ func newApp(runner elevate.Runner, address string, s service) *app {
 	line.SetFrameShape(qt.QFrame__HLine)
 	line.SetFrameShadow(qt.QFrame__Sunken)
 	bottom := newButtons([]*qt.QPushButton{
+		newButton("&Set up a backup…", a.newSetup),
 		newButton("Restore with a recovery &kit…", func() { a.newRestore(window.Source{}) }),
 	}, []*qt.QPushButton{newButton("Re&fresh", a.refreshNow)})
 	qt.NewQShortcut3(qt.QKeySequence__Refresh, a.QObject).OnActivated(a.refreshNow)
