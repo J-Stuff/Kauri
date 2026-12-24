@@ -129,14 +129,19 @@ Some tests are skipped unless you turn them on with an environment variable:
 | --- | --- |
 | `KAURI_STOCK_KOPIA` | Absolute path to an [official Kopia v0.23.1](https://github.com/kopia/kopia/releases/tag/v0.23.1) binary. Runs the tests that restore a Kauri backup with it. |
 | `KAURI_TEST_VERSITYGW` | Absolute path to a [VersityGW v1.12.0](https://github.com/versity/versitygw/releases/tag/v1.12.0) binary. Runs the S3 tests, which start it as a local S3 server. |
+| `KAURI_TEST_MINIO` | Absolute path to a [MinIO RELEASE.2025-09-07T16-13-09Z](https://github.com/minio/minio/releases/tag/RELEASE.2025-09-07T16-13-09Z) binary. Runs the S3 tests with it instead of VersityGW. |
 | `KAURI_TEST_SMALL_DISK` | A folder on an otherwise empty disk of about 100 MB. Runs the test that fills it up. |
 | `KAURI_TEST_MOVABLE_DISK` | A formatted disk that isn't mounted: a device on Linux, or a `\\?\Volume{GUID}\` name on Windows. The test mounts it in two places, which needs `sudo` without a password, or an administrator. |
 | `KAURI_TEST_SNAPSHOTS` | Folders on disks that can make snapshots, such as `btrfs=/mnt/a:lvm=/mnt/b:zfs=/mnt/c`. The test makes and deletes files and snapshots there. Linux only, and needs root. |
 | `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests, one of which installs a temporary Windows service. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the tests that log in to it, two of them from a Windows service. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_MOUNTED_SHARE` | A folder that a file share is mounted on. Runs the test that backs up to it. |
+| `KAURI_TEST_BIG` | How many small files to use, at least 1000. Runs a test that backs up that many files and one very large one (44 KB for each small file), changes some and restores them, and prints times and memory use. 100000 needs about 11 GB of free disk space. Also needs `KAURI_STOCK_KOPIA`. |
+| `KAURI_TEST_LONG` | A duration such as `45m`. Runs a test of a backup over a slow connection that lasts longer than that, with a checkpoint at that point. Also needs one of the S3 servers. |
 
-CI runs all of them.
+CI runs all of them. MinIO, big and long backups, and installing on more Linux
+distributions have their own workflow, which runs once a week, by hand, and for
+changes to its own files.
 
 ### Installers
 
