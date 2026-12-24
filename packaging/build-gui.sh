@@ -13,7 +13,9 @@ cd "$(dirname "$0")/.."
 
 export VERSION=$1
 GOARCH=$(go env GOARCH) BUILD=$(mktemp -d)
-export GOARCH BUILD
+# How nfpm writes the version in a package: 0.1.0-beta.1 becomes 0.1.0~beta.1.
+PACKAGE_VERSION=${VERSION/-/"~"}
+export GOARCH BUILD PACKAGE_VERSION
 export CGO_ENABLED=1 GOFLAGS="${GOFLAGS:-} -tags=qt"
 mkdir -p dist
 

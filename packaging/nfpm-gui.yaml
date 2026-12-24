@@ -14,12 +14,14 @@ description: |
   Shows how the backups are doing, restores files and sets up backups.
 homepage: https://github.com/J-Stuff/Kauri
 license: AGPL-3.0-or-later
+# The window and the kauri program only understand each other's messages if both
+# have the same version.
 overrides:
   deb:
-    depends: [kauri, pkexec, libqt6widgets6 (>= 6.4)]
+    depends: ["kauri (= ${PACKAGE_VERSION})", pkexec, libqt6widgets6 (>= 6.4)]
     recommends: [qt6-wayland]
   rpm:
-    depends: [kauri, polkit, qt6-qtbase-gui >= 6.4]
+    depends: ["kauri = ${PACKAGE_VERSION}", polkit, qt6-qtbase-gui >= 6.4]
     recommends: [qt6-qtwayland]
 contents:
   - src: ${BUILD}/kauri-gui

@@ -14,9 +14,17 @@ if command -v apt-get > /dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
   apt-get install -qy ./kauri_*_amd64.deb ./kauri-gui_*_amd64.deb desktop-file-utils libxml2-utils
+  needs=$(dpkg-query -W -f '${Depends}' kauri-gui | tr , '\n' | sed 's/^ *//')
+  same="kauri (= $(dpkg-query -W -f '${Version}' kauri))"
 else
-  dnf install -qy ./kauri-[0-9]*.x86_64.rpm ./kauri-gui-*.x86_64.rpm desktop-file-utils libxml2 util-linux
+  # Fedora 45 and later refuse unsigned packages without --nosignature, which dnf
+  # doesn't have. So what they need comes first, as in the guide.
+  dnf install -qy polkit qt6-qtbase-gui desktop-file-utils libxml2 util-linux
+  rpm -U --nosignature ./kauri-[0-9]*.x86_64.rpm ./kauri-gui-*.x86_64.rpm
+  needs=$(rpm -q --requires kauri-gui)
+  same="kauri = $(rpm -q --queryformat '%{VERSION}' kauri)"
 fi
+grep -Fx "$same" <<< "$needs" || { echo "FAILED: the window doesn't need the same version of kauri: $needs" >&2; exit 1; }
 
 desktop-file-validate /usr/share/applications/kauri-gui.desktop
 xmllint --nonet --noout /usr/share/polkit-1/actions/io.github.j-stuff.kauri.policy
