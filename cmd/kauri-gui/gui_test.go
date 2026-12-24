@@ -607,7 +607,14 @@ func TestRealCommand(t *testing.T) {
 	key := regexp.MustCompile(`\b([0-9A-Z]{4}-){7}[0-9A-Z]{4}\b`).FindString(string(must(os.ReadFile(kit))))
 	g.fill(fmt.Sprintf("Group %d of the recovery key", group), strings.Split(key, "-")[group-1])
 	g.press("Confirm")
-	g.says("What should be backed up to disk?")
+	// Where the folder is on the system's own disk, a warning about that comes first.
+	const heading, warning = "What should be backed up to disk?", "is on the same disk as the system"
+	says := func(text string) bool { return strings.Contains(strings.Join(texts(front(g)), "\n"), text) }
+	g.await("the second page", func() bool { return says(heading) || says(warning) })
+	if mainthread.Wait2(func() bool { return says(warning) }) {
+		g.press("OK")
+	}
+	g.says(heading)
 	mainthread.Wait(func() { s.addFolder(docs) })
 	g.fill("Name of the job", "docs")
 	g.press("Set up")
