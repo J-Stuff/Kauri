@@ -126,6 +126,9 @@ type Result struct {
 	// See repo.Backup.
 	FilesBefore int       `json:"filesBefore,omitempty"`
 	Before      time.Time `json:"before,omitzero"`
+	// See repo.Backup. OnlineOnly counts towards ProblemCount, Changed doesn't.
+	OnlineOnly repo.Paths `json:"onlineOnly,omitzero"`
+	Changed    repo.Paths `json:"changed,omitzero"`
 
 	// Snapshot is the kind of snapshot the files came from: btrfs, lvm, zfs or
 	// vss. If it's empty, they were read while programs could change them.

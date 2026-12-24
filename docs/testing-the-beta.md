@@ -79,6 +79,9 @@ without Kauri**. The second matters most: your backups must never depend on Kaur
 - Look at what `kauri backup` says about a snapshot. If it read the files from one,
   back up a folder while a program changes the files in it, such as a mail program
   or a database, and restore it.
+- On Windows, back up a OneDrive or Dropbox folder in which some files are on this
+  computer and some only online. Kauri must back up the first and name the second,
+  and the cloud program must not start to download anything.
 - Leave it for a day, and check with `kauri status` that the schedule was kept.
 
 ## 5. Uninstall
@@ -109,6 +112,7 @@ service's log, after taking out anything private, such as names of folders:
 - backups of more than a few hundred megabytes on Windows or Linux; 5 GB in
   100,000 files was tried, but only on a Mac
 - backups that take more than a few minutes
-- files that OneDrive or another cloud service keeps only online
+- folders of the real OneDrive, Dropbox or another cloud program: only files that a
+  test made with the same Windows functions
 - Linux distributions other than Ubuntu and Red Hat Enterprise Linux 9
 - Windows' own versions 10 and 11: the tests run on Windows Server

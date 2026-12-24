@@ -33,8 +33,16 @@ Known limitations:
   and on Linux with Btrfs, ZFS, or LVM that has free space. Many Linux systems use
   ext4 without LVM, which has no snapshots. There, and on network folders, Kauri
   reads the files as they are, so one that changes at that moment may be saved
-  half-changed. `kauri backup` says which of the two happened. Folders on other
-  disks inside the one you back up are read as they are on Linux, and listed.
+  half-changed. `kauri backup` says which of the two happened and names files that
+  changed, and the next backup reads those again. Folders on other disks inside
+  the one you back up are read as they are on Linux, and listed.
+- On Windows, files that OneDrive, Dropbox or a similar program keeps only online
+  aren't in your backups. Kauri doesn't download them: it leaves them out, and says
+  how many and which. If such a file was on this computer at the last backup and
+  hasn't changed since, the new backup keeps its contents. To back up everything,
+  have the cloud program keep the files on this computer.
+- On Linux, Kauri can't tell which files of a mounted cloud folder are only
+  online, so a backup downloads them. Exclude such a folder if you don't want that.
 - Windows allows one login for each file server, so Kauri can't use two different
   users on the same server at once.
 - The `kopia` tool gives a restored folder the modified time of the newest file

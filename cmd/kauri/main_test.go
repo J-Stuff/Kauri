@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/j-stuff/kauri/internal/agent"
+	"github.com/j-stuff/kauri/internal/repo"
 )
 
 func build(t *testing.T) string {
@@ -302,6 +303,32 @@ func TestTwoServicesDoNotShareAFolder(t *testing.T) {
 		t.Fatalf("after the first has stopped: %v", err)
 	}
 	unlock()
+}
+
+func TestFileNotes(t *testing.T) {
+	r := agent.Result{
+		ProblemCount: 5,
+		Problems:     []repo.Problem{{Path: "a\x1b", Message: "locked"}},
+		OnlineOnly:   repo.Paths{Count: 3, First: []string{"b", "c\x1b"}},
+		Changed:      repo.Paths{Count: 1, First: []string{"d"}},
+	}
+	want := []string{
+		"2 files or folders were left out:", `  "a\x1b": locked`, "  and 1 more",
+		"3 files or folders were left out because they are only online. To back them up, have OneDrive, or the program they belong to, keep them on this computer:",
+		"  b", `  "c\x1b"`, "  and 1 more",
+		"1 files changed while they were read, so their copies may be half-changed. The next backup reads them again:",
+		"  d",
+	}
+	if got := fileNotes(r); !slices.Equal(got, want) {
+		t.Errorf("notes are\n%q, want\n%q", got, want)
+	}
+	if got := fileNotes(agent.Result{}); got != nil {
+		t.Errorf("a good backup has notes: %q", got)
+	}
+	const short = "ok, but 5 files or folders were left out (3 are only online); 1 files changed while they were read"
+	if got := outcome(agent.Run{Results: []agent.Result{r}}); got != short {
+		t.Errorf("status shows %q, want %q", got, short)
+	}
 }
 
 func TestFromFirstRunToRestore(t *testing.T) {

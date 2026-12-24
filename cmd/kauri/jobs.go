@@ -97,14 +97,8 @@ func backup(args []string) error {
 		if missing := missingFiles(r); missing != "" {
 			fmt.Fprintf(os.Stderr, "kauri: most files in %s are gone. %s\n", show(r.Source), missing)
 		}
-		if r.ProblemCount > 0 {
-			fmt.Printf("  %d files or folders were left out:\n", r.ProblemCount)
-			for _, p := range r.Problems {
-				fmt.Printf("    %s: %s\n", show(p.Path), show(p.Message))
-			}
-			if more := r.ProblemCount - len(r.Problems); more > 0 {
-				fmt.Printf("    and %d more\n", more)
-			}
+		for _, note := range fileNotes(r) {
+			fmt.Println(" ", note)
 		}
 		if r.Warning != "" {
 			fmt.Fprintf(os.Stderr, "kauri: a problem with the snapshot of %s: %s\n", show(r.Source), show(r.Warning))
@@ -126,6 +120,38 @@ func missingFiles(r agent.Result) string {
 	}
 	return fmt.Sprintf("It has %d files, but the backup of %s has %d. If nobody deleted them, is a disk not mounted?",
 		r.Files, date(r.Before), r.FilesBefore)
+}
+
+// fileNotes names the files that aren't in the backup, or may be wrong in it.
+func fileNotes(r agent.Result) (notes []string) {
+	list := func(count int, what string, first []string) {
+		if count == 0 {
+			return
+		}
+		notes = append(notes, fmt.Sprintf("%d %s:", count, what))
+		for _, line := range first {
+			notes = append(notes, "  "+line)
+		}
+		if more := count - len(first); more > 0 {
+			notes = append(notes, fmt.Sprintf("  and %d more", more))
+		}
+	}
+	paths := func(p repo.Paths) (lines []string) {
+		for _, path := range p.First {
+			lines = append(lines, show(path))
+		}
+		return lines
+	}
+	var problems []string
+	for _, p := range r.Problems {
+		problems = append(problems, show(p.Path)+": "+show(p.Message))
+	}
+	list(r.ProblemCount-r.OnlineOnly.Count, "files or folders were left out", problems)
+	list(r.OnlineOnly.Count, "files or folders were left out because they are only online. To back "+
+		"them up, have OneDrive, or the program they belong to, keep them on this computer", paths(r.OnlineOnly))
+	list(r.Changed.Count, "files changed while they were read, so their copies may be half-changed. "+
+		"The next backup reads them again", paths(r.Changed))
+	return notes
 }
 
 // snapshotNotes says how consistent a backup's files are with each other.
@@ -253,10 +279,12 @@ func outcome(r agent.Run) string {
 	if r.Error != "" {
 		return "failed"
 	}
-	left, snapshot, gone := 0, false, false
+	left, online, changed, snapshot, gone := 0, 0, 0, false, false
 	for _, res := range r.Results {
 		gone = gone || res.FilesBefore > 0
 		left += res.ProblemCount
+		online += res.OnlineOnly.Count
+		changed += res.Changed.Count
 		snapshot = snapshot || res.Warning != ""
 	}
 	var notes []string
@@ -264,7 +292,14 @@ func outcome(r agent.Run) string {
 		notes = append(notes, "most files are gone since an earlier backup")
 	}
 	if left > 0 {
-		notes = append(notes, fmt.Sprintf("%d files or folders were left out", left))
+		note := fmt.Sprintf("%d files or folders were left out", left)
+		if online > 0 {
+			note += fmt.Sprintf(" (%d are only online)", online)
+		}
+		notes = append(notes, note)
+	}
+	if changed > 0 {
+		notes = append(notes, fmt.Sprintf("%d files changed while they were read", changed))
 	}
 	if snapshot {
 		notes = append(notes, "there was a problem with a snapshot")

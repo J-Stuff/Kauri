@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright The Kauri Authors
+
+package repo_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/j-stuff/kauri/internal/repo"
+)
+
+func appendTo(t *testing.T, path, data string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlineOnlyFilesAreLeftOutAndNamed(t *testing.T) {
+	t.Parallel()
+	for _, snapshot := range []bool{false, true} {
+		live, snap := frozen(t)
+		opt, from := repo.BackupOptions{}, live
+		if snapshot {
+			opt.Snapshot, from = snap, snap.Path
+		}
+		var want []string
+		for i := range 12 {
+			name := fmt.Sprintf("docs/cloud%02d.jpg", i)
+			want = append(want, name)
+			write(t, filepath.Join(from, name), []byte("zeros, or a download"))
+			repo.PretendOnlineOnly(t, filepath.Join(from, name))
+		}
+		// The many files above must not push this one off the list.
+		write(t, filepath.Join(from, "z.txt"), []byte("z"))
+		repo.PretendUnreadable(t, filepath.Join(from, "z.txt"), errors.New("no access"))
+
+		cfg, id := createRepo(t)
+		r := openRepo(t, cfg, id)
+		b, err := r.Backup(context.Background(), live, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.ProblemCount != 13 || b.OnlineOnly.Count != 12 || !slices.Equal(b.OnlineOnly.First, want[:10]) {
+			t.Errorf("snapshot %t: %d problems, only online: %+v; want 13, and 12 starting with %q",
+				snapshot, b.ProblemCount, b.OnlineOnly, want[:10])
+		}
+		if len(b.Problems) != 1 || b.Problems[0].Path != "z.txt" {
+			t.Errorf("snapshot %t: problems = %+v, want only z.txt", snapshot, b.Problems)
+		}
+		if got, want := restoredFiles(t, r, b.ID), []string{"a.txt", "docs/b.txt", "docs/disk/c.txt", "docs/disk/deep/d.txt"}; !slices.Equal(got, want) {
+			t.Errorf("snapshot %t: backed up %q, want %q", snapshot, got, want)
+		}
+	}
+}
+
+// Freeing up space on the computer must not remove a file from the backups.
+func TestOnlineOnlyFileKeepsItsEarlierContents(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	file := filepath.Join(src, "photo.jpg")
+	write(t, file, []byte("photo"))
+	cfg, id := createRepo(t)
+	r := openRepo(t, cfg, id)
+	backup(t, r, src)
+
+	repo.PretendOnlineOnly(t, file)
+	for range 2 { // the second one builds on a backup that never read the file
+		b := backup(t, r, src)
+		if b.ProblemCount != 0 || b.OnlineOnly.Count != 0 {
+			t.Fatalf("backup = %+v, want no problems", b)
+		}
+		dest := filepath.Join(t.TempDir(), "d")
+		if err := r.Restore(context.Background(), b.ID, dest, repo.RestoreOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dest, "photo.jpg")); err != nil || string(got) != "photo" {
+			t.Errorf("restored %q, %v", got, err)
+		}
+	}
+
+	// Once it's another version, the earlier contents would be wrong.
+	if err := os.Chtimes(file, time.Time{}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if b := backup(t, r, src); b.OnlineOnly.Count != 1 || b.Files != 0 {
+		t.Errorf("backup = %+v, want the changed file left out", b)
+	}
+}
+
+func TestOnlineOnlyFolderIsNotListed(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	write(t, filepath.Join(src, "a.txt"), []byte("a"))
+	write(t, filepath.Join(src, "cloud", "b.txt"), []byte("b"))
+	repo.PretendOnlineOnly(t, filepath.Join(src, "cloud"))
+	cfg, id := createRepo(t)
+	b := backup(t, openRepo(t, cfg, id), src)
+	if b.Files != 1 || b.ProblemCount != 1 || !slices.Equal(b.OnlineOnly.First, []string{"cloud"}) {
+		t.Errorf("backup = %+v, want a.txt, and the folder named", b)
+	}
+}
+
+// Go and Kopia don't recognize the files and folders that a cloud program made,
+// also when they are on this computer.
+func TestLocalPlaceholdersAreOrdinaryFiles(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	write(t, filepath.Join(src, "a.txt"), []byte("a"))
+	write(t, filepath.Join(src, "sub", "b.txt"), []byte("b"))
+	got, err := repo.ReadPlaceholders(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.txt=a", "sub/b.txt=b"}; !slices.Equal(got, want) {
+		t.Errorf("read %q, want %q", got, want)
+	}
+}
+
+func TestFileThatChangesWhileItIsReadIsNamed(t *testing.T) {
+	t.Parallel()
+	for _, live := range []bool{true, false} {
+		for _, change := range []bool{true, false} {
+			path := filepath.Join(t.TempDir(), "log.txt")
+			write(t, path, []byte("first half, second half"))
+			f, changed, err := repo.OpenSource(path, live)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(f, make([]byte, 5)); err != nil {
+				t.Fatal(err)
+			}
+			if change {
+				appendTo(t, path, ", more")
+			}
+			if _, err := io.Copy(io.Discard, f); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			// Nothing changes in a snapshot, so there is no need to look.
+			if got, want := changed(), live && change; got != want {
+				t.Errorf("live %t, changed %t: reported = %t, want %t", live, change, got, want)
+			}
+		}
+	}
+}
+
+func TestBackupNamesChangedFilesAndReadsThemAgainNextTime(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	busy := filepath.Join(src, "logs", "busy.log")
+	write(t, busy, []byte("1"))
+	write(t, filepath.Join(src, "quiet.txt"), []byte("q"))
+	repo.OnOpen(t, busy, func() { appendTo(t, busy, "2") })
+	cfg, id := createRepo(t)
+	r := openRepo(t, cfg, id)
+	b := backup(t, r, src)
+	if b.Files != 2 || b.ProblemCount != 0 || b.Changed.Count != 1 || !slices.Equal(b.Changed.First, []string{"logs/busy.log"}) {
+		t.Errorf("backup = %+v, want both files, and busy.log named as changed", b)
+	}
+
+	repo.OnOpen(t, busy, nil)
+	b = backup(t, r, src)
+	if b.Changed.Count != 0 {
+		t.Errorf("changed = %+v, want none", b.Changed)
+	}
+	dest := filepath.Join(t.TempDir(), "d")
+	if err := r.Restore(context.Background(), b.ID, dest, repo.RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "logs", "busy.log")); err != nil || string(got) != "12" {
+		t.Errorf("restored %q, %v; want 12", got, err)
+	}
+}
