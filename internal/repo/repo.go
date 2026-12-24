@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -388,12 +387,8 @@ func (r *Repo) Backup(ctx context.Context, source string, opt BackupOptions) (Ba
 // Backups lists completed backups, oldest first.
 func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
 	var mans []*snapshot.Manifest
-	err := r.watch.run(ctx, func(ctx context.Context) error {
-		ids, err := snapshot.ListSnapshotManifests(ctx, r.rep, nil, nil)
-		if err != nil {
-			return err
-		}
-		mans, err = snapshot.LoadSnapshots(ctx, r.rep, ids)
+	err := r.watch.run(ctx, func(ctx context.Context) (err error) {
+		mans, _, err = completeBackups(ctx, r.rep)
 		return err
 	})
 	if err != nil {
@@ -401,12 +396,29 @@ func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
 	}
 	var list []Backup
 	for _, m := range mans {
-		if m.IncompleteReason == "" { // skip checkpoints of interrupted backups
-			list = append(list, toBackup(m))
-		}
+		list = append(list, toBackup(m))
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Start.Before(list[j].Start) })
 	return list, nil
+}
+
+// completeBackups returns the completed backups, oldest first, and how many
+// others are listed but couldn't be loaded.
+func completeBackups(ctx context.Context, rep kopia.Repository) (mans []*snapshot.Manifest, lost int, err error) {
+	ids, err := snapshot.ListSnapshotManifests(ctx, rep, nil, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	mans, err = snapshot.LoadSnapshots(ctx, rep, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	lost = len(ids) - len(mans) // Kopia only logs these
+	// Skip checkpoints of interrupted backups.
+	mans = slices.DeleteFunc(mans, func(m *snapshot.Manifest) bool { return m.IncompleteReason != "" })
+	slices.SortFunc(mans, func(a, b *snapshot.Manifest) int {
+		return a.StartTime.ToTime().Compare(b.StartTime.ToTime())
+	})
+	return mans, lost, nil
 }
 
 // Restore writes a backup's contents into the folder dest, creating it if
