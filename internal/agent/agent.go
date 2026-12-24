@@ -649,9 +649,9 @@ func (a *Agent) Backups(ctx context.Context, repository string) (list []repo.Bac
 	return list, err
 }
 
-// Restore writes a backup into the folder dest. Unless overwrite is set, dest
+// Restore writes a backup into the folder dest. Unless opt.Overwrite is set, dest
 // must be empty or missing.
-func (a *Agent) Restore(ctx context.Context, repository, backupID, dest string, overwrite bool) error {
+func (a *Agent) Restore(ctx context.Context, repository, backupID, dest string, opt repo.RestoreOptions) error {
 	if !filepath.IsAbs(dest) {
 		return fmt.Errorf("%s is not a full path", dest)
 	}
@@ -660,7 +660,7 @@ func (a *Agent) Restore(ctx context.Context, repository, backupID, dest string, 
 	}
 	defer a.restoring.release()
 	return a.read(ctx, repository, "restore", func(r *repo.Repo) error {
-		return r.Restore(ctx, backupID, dest, repo.RestoreOptions{Overwrite: overwrite})
+		return r.Restore(ctx, backupID, dest, opt)
 	})
 }
 

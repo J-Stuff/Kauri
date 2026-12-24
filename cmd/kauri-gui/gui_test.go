@@ -426,7 +426,7 @@ func TestRestore(t *testing.T) {
 	g.press("Restore files")
 	g.says("Restore files from usb-disk")
 	g.picture("restore")
-	folder := filepath.Join(t.TempDir(), "restored")
+	folder := filepath.Join(must(filepath.EvalSymlinks(t.TempDir())), "restored") // as the command names it
 	g.fill("Folder to restore to", folder)
 	g.press("Restore")
 	g.says("The files are in " + folder)
@@ -464,7 +464,7 @@ func TestRestoreWithKit(t *testing.T) {
 	g.press("Show the backups")
 	g.called(2)
 	g.says("This works on any computer")
-	folder := filepath.Join(t.TempDir(), "restored")
+	folder := filepath.Join(must(filepath.EvalSymlinks(t.TempDir())), "restored") // as the command names it
 	g.fill("Folder to restore to", folder)
 	g.press("Restore")
 	g.says("The files are in")

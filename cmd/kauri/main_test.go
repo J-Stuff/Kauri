@@ -69,15 +69,19 @@ func TestVersionAndUsage(t *testing.T) {
 type cli struct {
 	t            *testing.T
 	bin, address string
-	dir          string // where the commands run
-	pid          int    // the service's, until something restarts it
+	dir          string   // where the commands run
+	pid          int      // the service's, until something restarts it
+	env          []string // more of it
 }
 
 // run returns what a command prints, in whichever way it ends.
 func (c cli) run(stdin string, args ...string) (string, error) {
 	c.t.Helper()
-	cmd := exec.Command(c.bin, append(args, "--address", c.address)...)
-	cmd.Dir, cmd.Stdin = c.dir, strings.NewReader(stdin)
+	if c.address != "" { // not for commands that don't use the service
+		args = append(args, "--address", c.address)
+	}
+	cmd := exec.Command(c.bin, args...)
+	cmd.Dir, cmd.Stdin, cmd.Env = c.dir, strings.NewReader(stdin), append(os.Environ(), c.env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

@@ -129,7 +129,8 @@ func ListBackups(s Source) ([]string, error) {
 	return append([]string{"backups"}, names...), nil
 }
 
-// Restore restores a backup to a folder.
+// Restore restores a backup to a folder. The command names the folder without
+// links: it refuses those, and an administrator should see where the files go.
 func Restore(s Source, backupID, folder string, overwrite bool) ([]string, error) {
 	flags, names, err := s.args()
 	if err != nil {
@@ -146,7 +147,19 @@ func Restore(s Source, backupID, folder string, overwrite bool) ([]string, error
 	} else if list, err := os.ReadDir(folder); err == nil && len(list) > 0 {
 		return nil, fmt.Errorf("%s already has files in it: choose an empty folder or a new one", Show(folder))
 	}
-	return slices.Concat([]string{"restore"}, flags, names, []string{backupID, folder}), nil
+	return slices.Concat([]string{"restore"}, flags, names, []string{backupID, withoutLinks(folder)}), nil
+}
+
+// withoutLinks is where a folder really is, also if it doesn't exist yet.
+func withoutLinks(folder string) string {
+	if real, err := filepath.EvalSymlinks(folder); err == nil {
+		return real
+	}
+	parent := filepath.Dir(folder)
+	if parent == folder {
+		return folder
+	}
+	return filepath.Join(withoutLinks(parent), filepath.Base(folder))
 }
 
 // RestoreFolder suggests a folder in home that doesn't exist yet.

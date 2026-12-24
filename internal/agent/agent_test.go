@@ -98,16 +98,16 @@ func TestBackUpAndRestore(t *testing.T) {
 		t.Fatalf("Backups = %+v, %v", list, err)
 	}
 	dest := filepath.Join(t.TempDir(), "out")
-	if err := a.Restore(ctx, "disk", run.Results[1].BackupID, dest, false); err != nil {
+	if err := a.Restore(ctx, "disk", run.Results[1].BackupID, dest, repo.RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dest, "sub", "b.txt")); err != nil || string(got) != "second" {
 		t.Errorf("restored %q, %v", got, err)
 	}
-	if err := a.Restore(ctx, "disk", run.Results[1].BackupID, dest, false); !errors.Is(err, repo.ErrDestinationNotEmpty) {
+	if err := a.Restore(ctx, "disk", run.Results[1].BackupID, dest, repo.RestoreOptions{}); !errors.Is(err, repo.ErrDestinationNotEmpty) {
 		t.Errorf("second restore: %v, want ErrDestinationNotEmpty", err)
 	}
-	if err := a.Restore(ctx, "disk", run.Results[1].BackupID, "relative", false); err == nil {
+	if err := a.Restore(ctx, "disk", run.Results[1].BackupID, "relative", repo.RestoreOptions{}); err == nil {
 		t.Error("a relative destination was accepted; it would depend on the service's own folder")
 	}
 }
@@ -620,7 +620,7 @@ func TestRestoreDuringBackup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if err := a.Restore(ctx, "disk", run.Results[0].BackupID, t.TempDir(), false); err != nil {
+	if err := a.Restore(ctx, "disk", run.Results[0].BackupID, t.TempDir(), repo.RestoreOptions{}); err != nil {
 		t.Errorf("restore during a backup: %v", err)
 	}
 	if _, err := backup.Backup(ctx, source, repo.BackupOptions{}); err != nil {

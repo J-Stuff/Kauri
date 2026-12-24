@@ -252,7 +252,7 @@ func TestCheckIsInNobodysWay(t *testing.T) {
 	if _, err := a.RunJob(ctx, "j"); err != nil {
 		t.Errorf("a backup during a check: %v", err)
 	}
-	if err := a.Restore(ctx, "disk", id, t.TempDir(), false); err != nil {
+	if err := a.Restore(ctx, "disk", id, t.TempDir(), repo.RestoreOptions{}); err != nil {
 		t.Errorf("a restore during a check: %v", err)
 	}
 	if res, err := opened.Check(ctx, true); err != nil || len(res.Damaged) != 0 {

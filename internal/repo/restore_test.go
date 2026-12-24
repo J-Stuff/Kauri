@@ -40,7 +40,7 @@ type madeUp struct {
 	link       bool
 	entries    []madeUp
 	uid        uint32
-	mode       fs.FileMode // instead of 0o644
+	mode       fs.FileMode // instead of 0o644, or 0o755 for a folder
 }
 
 // backupOf stores a folder with entries in a new repository, and returns the
@@ -99,6 +99,9 @@ func backupOf(t *testing.T, entries ...madeUp) (*repo.Repo, string) {
 					uid := de.UserID
 					de = folder(e.name, e.data, e.entries)
 					de.UserID = uid
+					if e.mode != 0 {
+						de.Permissions = snapshot.Permissions(e.mode)
+					}
 				case e.link:
 					de.Type, de.ObjectID = snapshot.EntryTypeSymlink, store("", e.data)
 				default:
@@ -433,6 +436,93 @@ func TestRestoreKeepsFilesWhoseOwnerCannotBeSet(t *testing.T) {
 			}
 		}
 	})
+}
+
+// withoutLinks returns the real path of a folder. On macOS, temporary folders are
+// behind a link.
+func withoutLinks(t *testing.T, folder string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+// Someone can make a backup with a program that belongs to root, and ask an
+// administrator to restore it to their own folder.
+func TestRestoreForSomeoneElseGivesNoRights(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no setuid")
+	}
+	const both = fs.ModeSetuid | fs.ModeSetgid
+	r, id := backupOf(t, madeUp{name: "tool", data: "#!", mode: 0o755 | both}, file("a", "a"),
+		madeUp{name: "folder", mode: 0o770 | fs.ModeSetgid, entries: []madeUp{{name: "tool", data: "#!", mode: 0o711 | fs.ModeSetuid}}})
+	eachWay(t, func(t *testing.T, dest string) {
+		err := r.Restore(context.Background(), id, withoutLinks(t, dest), repo.RestoreOptions{Overwrite: true, ForSomeoneElse: true})
+		var lost *repo.NotRestored
+		if !errors.As(err, &lost) || lost.Count != 0 || lost.Details != 3 || !strings.Contains(err.Error(), "setuid") {
+			t.Errorf("Restore: %v, want 3 without setuid or setgid", err)
+		}
+		for name, want := range map[string]fs.FileMode{"tool": 0o755, "a": 0o644, "folder": 0o770 | fs.ModeDir, "folder/tool": 0o711} {
+			if st, err := os.Stat(filepath.Join(dest, name)); err != nil || st.Mode() != want {
+				t.Errorf("%s: %v, %v; want %v", name, st, err, want)
+			}
+		}
+	})
+
+	// An administrator who restores a system gets it back as it was.
+	r, id = backupOf(t, madeUp{name: "tool", data: "#!", mode: 0o755 | fs.ModeSetuid})
+	dest := t.TempDir()
+	if err := r.Restore(context.Background(), id, dest, repo.RestoreOptions{}); err != nil {
+		t.Error(err)
+	}
+	if st, err := os.Stat(filepath.Join(dest, "tool")); err != nil || st.Mode() != 0o755|fs.ModeSetuid {
+		t.Errorf("%v, %v; want setuid", st, err)
+	}
+}
+
+// Whoever asked can change their folder after an administrator approved it.
+func TestRestoreForSomeoneElseDoesNotFollowLinksToTheFolder(t *testing.T) {
+	t.Parallel()
+	r, id := backupOf(t, file("f.txt", "from backup"))
+	base := withoutLinks(t, t.TempDir())
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(filepath.Join(outside, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{"absolute": outside, "relative": "outside"} {
+		if err := os.Symlink(to, filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+		for _, dest := range []string{link, link + "/sub", link + "/new"} {
+			for _, overwrite := range []bool{false, true} {
+				err := r.Restore(context.Background(), id, filepath.Join(base, dest), repo.RestoreOptions{Overwrite: overwrite, ForSomeoneElse: true})
+				if err == nil || !strings.Contains(err.Error(), filepath.Join(base, link)+" is a link") {
+					t.Errorf("restoring to %s: %v, want an error about the link", dest, err)
+				}
+			}
+		}
+	}
+	list, err := os.ReadDir(outside)
+	if err != nil || len(list) != 1 {
+		t.Errorf("the restore wrote outside: %v, %v", list, err)
+	}
+	if list, err := os.ReadDir(filepath.Join(outside, "sub")); err != nil || len(list) != 0 {
+		t.Errorf("the restore wrote outside: %v, %v", list, err)
+	}
+
+	for _, dest := range []string{"new", "a/new/one", "outside/sub"} {
+		dest = filepath.Join(base, dest)
+		if err := r.Restore(context.Background(), id, dest, repo.RestoreOptions{ForSomeoneElse: true}); err != nil {
+			t.Errorf("restoring to %s: %v", dest, err)
+		}
+		assertFile(t, filepath.Join(dest, "f.txt"), "from backup")
+		if err := r.Restore(context.Background(), id, dest, repo.RestoreOptions{ForSomeoneElse: true}); !errors.Is(err, repo.ErrDestinationNotEmpty) {
+			t.Errorf("restoring to %s again: %v", dest, err)
+		}
+	}
 }
 
 // Reading the rest of a large backup only to fail each time helps nobody.

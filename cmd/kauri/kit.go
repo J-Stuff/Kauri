@@ -39,7 +39,8 @@ func restoreWithKit(kitFile string, flags *targetFlags, args []string, overwrite
 		if err != nil {
 			return err
 		}
-		if err := r.Restore(ctx, args[0], folder, repo.RestoreOptions{Overwrite: overwrite}); err != nil {
+		opt := repo.RestoreOptions{Overwrite: overwrite, ForSomeoneElse: forSomeoneElse()}
+		if err := r.Restore(ctx, args[0], folder, opt); err != nil {
 			return err
 		}
 		fmt.Printf("Restored to %s.\n", folder)

@@ -311,7 +311,7 @@ func TestRestoreIntoTheRepositoryIsRefused(t *testing.T) {
 	}
 	before := files(t, target)
 	for _, dest := range dests {
-		if err := a.Restore(ctx, "disk", list[0].ID, dest, true); err == nil {
+		if err := a.Restore(ctx, "disk", list[0].ID, dest, repo.RestoreOptions{Overwrite: true}); err == nil {
 			t.Errorf("restored into the repository, at %s", dest)
 		}
 	}

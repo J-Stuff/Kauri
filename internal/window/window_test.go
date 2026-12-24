@@ -292,6 +292,33 @@ func TestWhatIsMissing(t *testing.T) {
 	}
 }
 
+// The command refuses links to the folder, and whoever approves it should see
+// where the files really go.
+func TestRestoreNamesTheRealFolder(t *testing.T) {
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(folder, "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typed, want := range map[string]string{
+		link:                              real,
+		filepath.Join(link, "new", "one"): filepath.Join(real, "new", "one"),
+		filepath.Join(folder, "new"):      filepath.Join(folder, "new"),
+	} {
+		args, err := Restore(Source{Repository: "disk"}, "id", typed, false)
+		if err != nil || args[len(args)-1] != want {
+			t.Errorf("%s: got %q, %v; want %s", typed, args, err, want)
+		}
+	}
+}
+
 func TestAnswer(t *testing.T) {
 	p := Place{SMBPassword: "a", S3AccessKey: "b", S3SecretKey: "c"}
 	for q, want := range map[elevate.Question]string{elevate.SMBPassword: "a", elevate.S3AccessKey: "b", elevate.S3SecretKey: "c"} {

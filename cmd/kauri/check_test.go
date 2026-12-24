@@ -26,7 +26,7 @@ func TestCheck(t *testing.T) {
 	c.must("", "backup", "docs")
 
 	// Without the service, as on a new computer.
-	kit := cli{t: t, bin: buildForAnyone(t), address: serviceAddress(t.TempDir()), dir: t.TempDir()}
+	kit := cli{t: t, bin: buildForAnyone(t), dir: t.TempDir()}
 	withKit := []string{"check", "--kit", filepath.Join(c.dir, "disk.txt")}
 
 	for _, args := range [][]string{{"check", "disk"}, {"check", "--full", "disk"}} {

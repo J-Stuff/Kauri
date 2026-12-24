@@ -6,8 +6,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +21,10 @@ import (
 // asWindow runs a command the way Kauri's window does, except that nobody has to
 // approve it.
 func (c cli) asWindow(ctx context.Context, hooks elevate.Hooks, args ...string) (elevate.Result, error) {
-	return elevate.Runner{Program: c.bin, Plain: true}.Run(ctx, hooks, append(args, "--address="+c.address)...)
+	if c.address != "" {
+		args = append(args, "--address="+c.address)
+	}
+	return elevate.Runner{Program: c.bin, Plain: true}.Run(ctx, hooks, args...)
 }
 
 func (c cli) mustAsWindow(hooks elevate.Hooks, args ...string) elevate.Result {
@@ -29,6 +34,16 @@ func (c cli) mustAsWindow(hooks elevate.Hooks, args ...string) elevate.Result {
 		c.t.Fatalf("kauri %v: %v\n%s", args, err, r.Text)
 	}
 	return r
+}
+
+// realPath is a folder's path without links, which restores from the window need.
+func realPath(t *testing.T, folder string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
 }
 
 func TestWindow(t *testing.T) {
@@ -75,7 +90,7 @@ func TestWindow(t *testing.T) {
 	if len(list) != 1 || list[0].Source != docs {
 		t.Fatalf("got backups %+v", list)
 	}
-	restored := filepath.Join(c.dir, "restored")
+	restored := filepath.Join(realPath(t, c.dir), "restored")
 	c.mustAsWindow(elevate.Hooks{}, "restore", "disk", list[0].ID, restored)
 	if got, err := os.ReadFile(filepath.Join(restored, "f.txt")); err != nil || string(got) != "version 1" {
 		t.Errorf("restored %q, %v", got, err)
@@ -90,7 +105,7 @@ func TestWindow(t *testing.T) {
 	if err := os.Rename(disk, moved); err != nil {
 		t.Fatal(err)
 	}
-	fresh := cli{t: t, bin: buildForAnyone(t), address: serviceAddress(t.TempDir())}
+	fresh := cli{t: t, bin: buildForAnyone(t)}
 	_, err := fresh.asWindow(t.Context(), elevate.Hooks{}, "restore", "--kit="+kitFile)
 	if err == nil || strings.Contains(err.Error(), "--") {
 		t.Errorf("a window can't show advice about flags: %v", err)
@@ -98,7 +113,7 @@ func TestWindow(t *testing.T) {
 	if list := fresh.mustAsWindow(elevate.Hooks{}, "restore", "--kit="+kitFile, "--path="+moved).Backups; len(list) != 1 {
 		t.Errorf("the kit gave backups %+v", list)
 	}
-	again := filepath.Join(c.dir, "again")
+	again := filepath.Join(realPath(t, c.dir), "again")
 	fresh.mustAsWindow(elevate.Hooks{}, "restore", "--kit="+kitFile, "--path="+moved, list[0].ID, again)
 	if got, err := os.ReadFile(filepath.Join(again, "f.txt")); err != nil || string(got) != "version 1" {
 		t.Errorf("restored %q, %v", got, err)
@@ -160,5 +175,72 @@ func TestWindowCannotRunWhatAsksInATerminal(t *testing.T) {
 	defer cancel()
 	if _, err := c.asWindow(ctx, elevate.Hooks{}, "repo", "forget", "disk"); err == nil || !strings.Contains(err.Error(), "terminal") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// Someone may have made the backup, and may own the folder. So whoever approves
+// a restore for them must not leave a program there that runs as root.
+func TestRestoreForSomeoneElse(t *testing.T) {
+	c := startService(t)
+	docs := filepath.Join(c.dir, "docs")
+	if err := os.Mkdir(docs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tool, rights := filepath.Join(docs, "tool"), os.ModeSetuid
+	write(t, tool, "#!")
+	if err := os.Chmod(tool, 0o755|rights); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		rights = 0
+	}
+	c.repository("disk")
+	c.must("", "job", "set", "docs", "--repo", "disk", "--source", "docs")
+	c.must("", "backup", "docs")
+	id := idPattern.FindString(c.must("", "backups", "disk"))
+
+	alone := cli{t: t, bin: buildForAnyone(t), dir: c.dir}
+	folder := realPath(t, t.TempDir())
+	link := filepath.Join(folder, "link")
+	if err := os.Symlink(folder, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, how := range map[string]struct {
+		cli  cli
+		from []string
+	}{
+		"service": {c, []string{"restore", "disk"}},
+		"kit":     {alone, []string{"restore", "--kit=" + filepath.Join(c.dir, "disk.txt")}},
+	} {
+		pkexec := how.cli
+		pkexec.env = []string{"PKEXEC_UID=1000"}
+		for who, test := range map[string]struct {
+			restore func(args ...string) (string, error)
+			forUser bool
+		}{
+			"administrator": {func(args ...string) (string, error) { return how.cli.run("", args...) }, false},
+			"pkexec":        {func(args ...string) (string, error) { return pkexec.run("", args...) }, true},
+			"window": {func(args ...string) (string, error) {
+				_, err := how.cli.asWindow(t.Context(), elevate.Hooks{}, args...)
+				return fmt.Sprint(err), err
+			}, true},
+		} {
+			restored := name + " " + who
+			out, err := test.restore(append(how.from, id, filepath.Join(folder, restored))...)
+			want := 0o755 | rights
+			if test.forUser {
+				want = 0o755
+			}
+			if (err != nil) != (rights != 0 && test.forUser) || err != nil && !strings.Contains(out, "setuid") {
+				t.Errorf("%s: %v\n%s", restored, err, out)
+			}
+			if st, err := os.Stat(filepath.Join(folder, restored, "tool")); err != nil || runtime.GOOS != "windows" && st.Mode() != want {
+				t.Errorf("%s: %v, %v; want %v", restored, st, err, want)
+			}
+			out, err = test.restore(append(how.from, id, filepath.Join(link, restored+" by a link"))...)
+			if test.forUser != (err != nil && strings.Contains(out, "is a link")) {
+				t.Errorf("%s through a link: %v\n%s", restored, err, out)
+			}
+		}
 	}
 }

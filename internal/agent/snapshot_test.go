@@ -65,7 +65,7 @@ func (s *snapshotJob) run(t *testing.T) (Result, string, error) {
 		return res, "", err
 	}
 	dest := filepath.Join(t.TempDir(), "d")
-	if err := s.a.Restore(context.Background(), "disk", res.BackupID, dest, false); err != nil {
+	if err := s.a.Restore(context.Background(), "disk", res.BackupID, dest, repo.RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	files, err := filepath.Glob(filepath.Join(dest, "*"))

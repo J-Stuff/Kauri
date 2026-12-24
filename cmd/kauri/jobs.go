@@ -232,6 +232,7 @@ func restore(args []string) error {
 	}
 	_, err = call(o, api.Restore, api.RestoreRequest{
 		Repository: names[0], BackupID: names[1], Folder: folder, Overwrite: *overwrite,
+		ForSomeoneElse: forSomeoneElse(),
 	})
 	if err != nil {
 		return err

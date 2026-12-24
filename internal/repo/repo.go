@@ -143,11 +143,17 @@ type BackupOptions struct {
 	Exclude []string
 }
 
-// RestoreOptions changes how a restore treats existing files.
+// RestoreOptions changes how a restore works.
 type RestoreOptions struct {
 	// Overwrite allows restoring into a folder that has files in it. Files in
 	// the backup replace existing ones; other files are left alone.
 	Overwrite bool
+
+	// ForSomeoneElse is for a restore that runs with more rights than whoever
+	// asked for it. They may have made the backup themselves, and may own the
+	// folder. So setuid and setgid are left out, and dest can't lead through a
+	// link, which could have changed since an administrator approved it.
+	ForSomeoneElse bool
 }
 
 // Create makes a new repository in an existing, empty folder or S3 prefix and
@@ -441,15 +447,7 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 	if r.path != "" && Contains(r.path, dest) {
 		return fmt.Errorf("%s is inside the backup repository at %s: restore to another folder", dest, r.path)
 	}
-	entries, err := os.ReadDir(dest)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if len(entries) > 0 && !opt.Overwrite {
-		return fmt.Errorf("%w: %s", ErrDestinationNotEmpty, dest)
-	}
-
-	return r.restoreTo(ctx, man.RootEntry, dest, len(entries) == 0)
+	return r.restoreTo(ctx, man.RootEntry, dest, opt)
 }
 
 func (cfg Config) check() error {

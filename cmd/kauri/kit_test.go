@@ -32,7 +32,7 @@ func TestRestoreOnANewComputer(t *testing.T) {
 	c.must("", "backup", "docs")
 	c.repository("other")
 
-	fresh := cli{t: t, bin: buildForAnyone(t), address: serviceAddress(t.TempDir()), dir: t.TempDir()}
+	fresh := cli{t: t, bin: buildForAnyone(t), dir: t.TempDir()}
 	kit := filepath.Join(c.dir, "disk.txt")
 	// What the kit says to type.
 	text, err := os.ReadFile(kit)

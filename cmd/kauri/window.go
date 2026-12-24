@@ -46,3 +46,9 @@ func say(inTerminal, inWindow string) string {
 	}
 	return inTerminal
 }
+
+// forSomeoneElse tells whether an administrator may only have approved this
+// command, and not have typed it. The window and pkexec can be started by anyone.
+func forSomeoneElse() bool {
+	return window != nil || os.Getenv("PKEXEC_UID") != ""
+}
