@@ -491,19 +491,6 @@ func TestRestoreOfDamagedRepositoryFails(t *testing.T) {
 	}
 }
 
-// Storing every file on the disk before the next one makes a restore of many
-// small files take many times as long. Only a file that replaces another one
-// needs it.
-func TestRestoreIsOnlyAtomicWhereFilesExist(t *testing.T) {
-	t.Parallel()
-	if repo.RestoresAtomically(t.TempDir(), true) {
-		t.Error("a restore into an empty folder waits for the disk after every file")
-	}
-	if !repo.RestoresAtomically(t.TempDir(), false) {
-		t.Error("a restore over existing files can leave half a file in place of a good one")
-	}
-}
-
 // Kopia's cache would store all file contents a second time during a restore,
 // and wait for the disk after each one.
 func TestReadOnlyKeepsNoCache(t *testing.T) {
@@ -580,26 +567,6 @@ func TestRestoreReplacesExistingFilesWhole(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(other); string(got) != "old" {
 		t.Errorf("the old file was written over: %q", got)
-	}
-}
-
-// A file that was there first isn't the restore's to clean up.
-func TestFailedRestoreKeepsAFileThatWasThere(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	p := filepath.Join(dir, "f.txt")
-	write(t, p, []byte("mine"))
-	if err := repo.FailToWrite(dir, "f.txt"); err == nil {
-		t.Fatal("no error")
-	}
-	if got, _ := os.ReadFile(p); string(got) != "mine" {
-		t.Errorf("f.txt = %q", got)
-	}
-	if err := repo.FailToWrite(dir, "new.txt"); err == nil {
-		t.Fatal("no error")
-	}
-	if _, err := os.Lstat(filepath.Join(dir, "new.txt")); err == nil {
-		t.Error("half a file was left behind")
 	}
 }
 

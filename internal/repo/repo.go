@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,8 +33,6 @@ import (
 	"github.com/kopia/kopia/repo/manifest"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
-	"github.com/kopia/kopia/snapshot/restore"
-	"github.com/kopia/kopia/snapshot/snapshotfs"
 	"github.com/kopia/kopia/snapshot/upload"
 )
 
@@ -360,7 +357,8 @@ func (r *Repo) Backups(ctx context.Context) ([]Backup, error) {
 }
 
 // Restore writes a backup's contents into the folder dest, creating it if
-// needed. It refuses a folder inside the repository.
+// needed. It refuses a folder inside the repository. If something in the backup
+// can't be restored it goes on with the rest, and then returns a *NotRestored.
 func (r *Repo) Restore(ctx context.Context, id, dest string, opt RestoreOptions) error {
 	return r.watch.run(ctx, func(ctx context.Context) error { return r.restore(ctx, id, dest, opt) })
 }
@@ -385,21 +383,7 @@ func (r *Repo) restore(ctx context.Context, id, dest string, opt RestoreOptions)
 		return fmt.Errorf("%w: %s", ErrDestinationNotEmpty, dest)
 	}
 
-	root, err := snapshotfs.SnapshotRoot(r.rep, man)
-	if err != nil {
-		return err
-	}
-	out := newOutput(dest, len(entries) == 0, opt)
-	if err := out.Init(ctx); err != nil {
-		return err
-	}
-	if _, err := restore.Entry(ctx, r.rep, newFolderTimes(wholeFiles{out, dest}, r.rep, man.RootEntry), root, restore.Options{
-		// Zero would write placeholders instead of files, and report success.
-		RestoreDirEntryAtDepth: math.MaxInt32,
-	}); err != nil {
-		return fmt.Errorf("restoring to %s: %w", dest, err)
-	}
-	return ctx.Err()
+	return r.restoreTo(ctx, man.RootEntry, dest, len(entries) == 0)
 }
 
 func (cfg Config) check() error {
