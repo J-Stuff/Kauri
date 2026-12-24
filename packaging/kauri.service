@@ -18,6 +18,10 @@ RestartSec=10
 # A running backup gets 20 seconds to stop.
 TimeoutStopSec=45
 NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+# Not RestrictSUIDSGID: restoring a set-uid file needs it off.
 # No options that give the service its own view of the disks, such as PrivateTmp
 # or ProtectSystem. It has to back up, and restore to, any folder, on disks that
 # may be mounted after it starts.

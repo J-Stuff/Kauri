@@ -16,8 +16,10 @@ import (
 	"github.com/j-stuff/kauri/internal/privatedir"
 )
 
-// DefaultAddress is the service's named pipe.
-const DefaultAddress = `\\.\pipe\kauri`
+// DefaultAddress is the service's named pipe. Only administrators can make a
+// pipe under this prefix, so nobody else can take the name while the service is
+// stopped and keep it from starting.
+const DefaultAddress = `\\.\pipe\ProtectedPrefix\Administrators\kauri`
 
 // Owned by Administrators; only SYSTEM and Administrators can connect. Windows
 // doesn't count a program as an administrator until it is elevated, so this asks
@@ -38,8 +40,8 @@ func dial(ctx context.Context, address string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Any program can create a pipe with this name while the service is stopped,
-	// so check who made it before sending it any secrets.
+	// Any program can create a pipe with another name, such as one from
+	// --address, so check who made it before sending it any secrets.
 	pipe, ok := conn.(interface{ Fd() uintptr })
 	if !ok {
 		conn.Close()

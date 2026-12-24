@@ -12,6 +12,11 @@
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/J-Stuff/Kauri" />
 
+    <!-- Any user can repair a program, and that must not stop a backup. -->
+    <InstallExecuteSequence>
+      <StopServices Condition="NOT REINSTALL" />
+    </InstallExecuteSequence>
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Kauri">
         <!-- Settings, keys and backups aren't listed anywhere here, so

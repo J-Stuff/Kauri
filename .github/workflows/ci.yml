@@ -269,6 +269,7 @@ jobs:
           prove ./internal/repo '^TestStockKopiaRestoresKauriBackup$'
           prove ./internal/repo '^TestStockKopiaRestoresKauriBackupFromS3$'
           prove ./internal/repo '^TestStockKopiaRestoresAfterPruneAndMaintenance$'
+          prove ./internal/repo '^TestS3'
           prove ./internal/repo '^TestFullDisk$'
           prove ./internal/repo '^TestTargetThatDisappears$'
           prove ./internal/agent '^TestRecoveryKitWorksWithStockKopia$'
@@ -282,10 +283,7 @@ jobs:
             prove ./internal/volume '^(TestVSS|TestIdentifyAndFind$)'
             prove ./internal/smb '^TestLocalSystemService'
             prove ./internal/agent '^TestWindowsFileShare$'
-            # The skipped one checks Unix permissions.
-            prove ./internal/repo '^TestS3' -skip '^TestS3CredentialsOnDiskAreOnlyForTheOwner$'
           else
-            prove ./internal/repo '^TestS3'
             prove ./internal/agent '^TestMountedFileShare$'
             prove ./internal/repo '^TestSystemFoldersAreRefused$'
             # Only root can make snapshots. Not every sudo can pass on the

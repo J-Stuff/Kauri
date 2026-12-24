@@ -117,6 +117,35 @@ elif [[ "$new" = *.msi ]]; then
   powershell -NoProfile -Command 'Restart-Service Kauri'
   wait_until_ready
   pipes | grep kauri-members || fail "members have no pipe"
+
+  step "Someone who isn't an administrator can't stop the service"
+  password="Aa1!$(openssl rand -hex 4)"
+  export password
+  MSYS_NO_PATHCONV=1 net user kauri-outsider "$password" /add
+  as_outsider() { # runs PowerShell code
+    code=$(printf %s "$1" | iconv -t UTF-16LE | base64 -w 0) powershell -NoProfile -Command '
+      $secret = ConvertTo-SecureString $env:password -AsPlainText -Force
+      $who = New-Object Management.Automation.PSCredential("kauri-outsider", $secret)
+      $p = Start-Process powershell -Credential $who -WorkingDirectory C:\ -Wait -PassThru `
+        -ArgumentList "-NoProfile", "-EncodedCommand", $env:code
+      exit $p.ExitCode'
+  }
+  make_pipe() {
+    as_outsider "\$ErrorActionPreference = 'Stop'; (New-Object IO.Pipes.NamedPipeServerStream('$1')).Dispose()"
+  }
+  make_pipe kauri-control || fail "this test can't make any pipe"
+  powershell -NoProfile -Command 'Stop-Service Kauri'
+  if make_pipe 'ProtectedPrefix\Administrators\kauri'; then fail "anyone can take the service's pipe"; fi
+  powershell -NoProfile -Command 'Start-Service Kauri'
+  wait_until_ready
+  pid() { sc.exe queryex Kauri | grep -w PID; }
+  before=$(pid)
+  product=$(powershell -NoProfile -Command '
+    (Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* |
+      Where-Object DisplayName -eq Kauri).PSChildName')
+  as_outsider "exit (Start-Process msiexec -ArgumentList '/fa $product /qn /norestart' -Wait -PassThru).ExitCode" ||
+    echo "the repair exited with $?"
+  [ "$(pid)" = "$before" ] || fail "a repair stopped the service"
 fi
 
 step "Uninstall"
