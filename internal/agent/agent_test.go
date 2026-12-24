@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -278,7 +279,7 @@ func TestRemove(t *testing.T) {
 	if err := a.SetJob(Job{Name: "j", Repository: "disk", Sources: []string{t.TempDir()}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ForgetRepository("disk"); err == nil {
+	if err := a.ForgetRepository(context.Background(), "disk"); err == nil {
 		t.Error("forgot a repository that a job uses")
 	}
 	if err := a.RemoveJob("j"); err != nil {
@@ -287,7 +288,7 @@ func TestRemove(t *testing.T) {
 	if err := a.RemoveJob("j"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("RemoveJob again = %v, want ErrNotFound", err)
 	}
-	if err := a.ForgetRepository("disk"); err != nil {
+	if err := a.ForgetRepository(context.Background(), "disk"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(a.dir, "disk.secret")); !errors.Is(err, fs.ErrNotExist) {
@@ -295,6 +296,98 @@ func TestRemove(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(target); len(left) == 0 {
 		t.Error("forgetting a repository deleted the backups")
+	}
+}
+
+// v0.1.0-beta.1 kept the credentials next to the cache.
+func TestForgettingARepositoryDeletesItsCache(t *testing.T) {
+	a := newAgent(t, t.TempDir())
+	addRepository(t, a, "gone")
+	addRepository(t, a, "kept")
+	src := folder(t)
+	for _, name := range []string{"gone", "kept"} {
+		if err := a.SetJob(Job{Name: name, Repository: name, Sources: []string{src}}); err != nil {
+			t.Fatal(err)
+		}
+		runJob(t, a, name)
+	}
+	ids := map[string]string{}
+	for _, r := range a.Status().Repositories {
+		ids[r.Name] = r.ID
+	}
+	for _, use := range []string{"backup", "restore"} {
+		writeFile(t, filepath.Join(a.dir, "cache", use, ids["gone"]+".config"), "secret")
+	}
+	if err := a.RemoveJob("gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ForgetRepository(context.Background(), "gone"); err != nil {
+		t.Fatal(err)
+	}
+	left := map[string]bool{}
+	err := filepath.WalkDir(a.dir, func(p string, _ fs.DirEntry, err error) error {
+		for name, id := range ids {
+			left[name] = left[name] || strings.Contains(p, id)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left["gone"] || !left["kept"] {
+		t.Errorf("files with the ID of each repository: %v", left)
+	}
+}
+
+// Without its settings, the service knows none of its repositories. Their keys
+// may be the only copies.
+func TestNewRepositoryDoesNotReplaceAKeyThatIsThere(t *testing.T) {
+	dir := t.TempDir()
+	addRepository(t, newAgent(t, dir), "disk")
+	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(dir, "disk.secret")
+	before, err := os.ReadFile(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = newAgent(t, dir).CreateRepository(context.Background(), "disk", Target{Path: t.TempDir()}, Credentials{})
+	if err == nil || !strings.Contains(err.Error(), secret) {
+		t.Errorf("CreateRepository = %v, want an error that names the file", err)
+	}
+	if after, err := os.ReadFile(secret); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the old key is gone: %v", err)
+	}
+}
+
+// Looking at a folder on a server that doesn't answer can take for ever.
+func TestSavingAJobHoldsNobodyUp(t *testing.T) {
+	a := newAgent(t, t.TempDir())
+	addRepository(t, a, "disk")
+	asked, answer := make(chan struct{}), make(chan struct{})
+	a.checkOverlap = func([]string, Target) error {
+		close(asked)
+		<-answer
+		return errors.New("inside each other")
+	}
+	saved, status := make(chan error, 1), make(chan struct{})
+	go func() {
+		saved <- a.SetJob(Job{Name: "j", Repository: "disk", Sources: []string{t.TempDir()}})
+	}()
+	<-asked
+	go func() {
+		a.Status()
+		close(status)
+	}()
+	select {
+	case <-status:
+	case <-time.After(10 * time.Second):
+		t.Error("nobody can see the status meanwhile")
+	}
+	close(answer)
+	if err := <-saved; err == nil {
+		t.Error("the answer was ignored")
 	}
 }
 

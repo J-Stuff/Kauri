@@ -88,6 +88,9 @@ func (s Schedule) due(created, last time.Time, failed bool, now time.Time) bool 
 			return true
 		}
 		last, failed = created, false
+		if last.After(now) {
+			return true // the same goes for created
+		}
 	}
 	next := s.next(last.In(now.Location()))
 	if retry := last.Add(retryAfter); failed && retry.Before(next) {
