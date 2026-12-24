@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,11 +26,6 @@ type hooked struct {
 	blob.Storage
 	before  func()
 	listErr error
-}
-
-func (h hooked) PutBlob(ctx context.Context, id blob.ID, data blob.Bytes, opt blob.PutOptions) error {
-	h.before()
-	return h.Storage.PutBlob(ctx, id, data, opt)
 }
 
 func (h hooked) DeleteBlob(ctx context.Context, id blob.ID) error {
@@ -52,6 +50,16 @@ func (textReader) Close() error { return nil }
 func (s text) Length() int                        { return len(s) }
 func (s text) Reader() io.ReadSeekCloser          { return textReader{strings.NewReader(string(s))} }
 func (s text) WriteTo(w io.Writer) (int64, error) { return strings.NewReader(string(s)).WriteTo(w) }
+
+// unplug moves the folder away. Windows can refuse that while Kauri has the
+// folder open to write in it, and then unplug returns false.
+func unplug(t *testing.T, path string) bool {
+	err := os.Rename(path, path+".unplugged")
+	if err != nil && runtime.GOOS != "windows" {
+		t.Error(err)
+	}
+	return err == nil
+}
 
 // These are moments that TestTargetThatDisappears can't hit on purpose.
 func TestGuardedFolder(t *testing.T) {
@@ -79,13 +87,17 @@ func TestGuardedFolder(t *testing.T) {
 		},
 	}
 	open := func(t *testing.T, path, id string, before func(), listErr error) guardedFolder {
-		st, err := filesystem.New(ctx, &filesystem.Options{Path: path}, false)
+		w := newWatch()
+		w.id = id
+		st, err := newGuardedFolder(withWatch(ctx, w), &filesystem.Options{Path: path}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := newWatch()
-		w.id = id
-		return guardedFolder{hooked{st, before, listErr}, w, path}
+		g := st.(guardedFolder)
+		g.Storage = hooked{g.Storage, before, listErr}
+		afterCheck = before
+		t.Cleanup(func() { afterCheck = func() {} })
+		return g
 	}
 
 	for name, use := range uses {
@@ -98,28 +110,54 @@ func TestGuardedFolder(t *testing.T) {
 		})
 		t.Run(name+" as the disk drops out", func(t *testing.T) {
 			path, id := newRepo(t)
+			stays := false
 			g := open(t, path, id, func() {
-				if err := errors.Join(os.Rename(path, path+".unplugged"), os.Mkdir(path, 0o700)); err != nil {
-					t.Error(err)
+				if stays = !unplug(t, path); !stays {
+					if err := os.Mkdir(path, 0o700); err != nil {
+						t.Error(err)
+					}
 				}
 			}, nil)
-			if err := use(g); !errors.Is(err, ErrTargetMissing) {
+			err := use(g)
+			if stays {
+				if err != nil {
+					t.Errorf("got %v, but the folder never went away", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrTargetMissing) {
 				t.Errorf("got %v, want ErrTargetMissing", err)
 			}
 			if g.w.dead.Err() == nil {
 				t.Error("the repository can still be used")
 			}
+			if left, err := os.ReadDir(path); err != nil || len(left) > 0 {
+				t.Errorf("the folder left behind has %v in it, %v", left, err)
+			}
 		})
 		t.Run(name+" as another disk takes its place", func(t *testing.T) {
 			path, id := newRepo(t)
 			other, _ := newRepo(t)
+			stays := false
 			g := open(t, path, id, func() {
-				if err := errors.Join(os.Rename(path, path+".unplugged"), os.Rename(other, path)); err != nil {
-					t.Error(err)
+				if stays = !unplug(t, path); !stays {
+					if err := os.Rename(other, path); err != nil {
+						t.Error(err)
+					}
 				}
 			}, nil)
-			if err := use(g); !errors.Is(err, ErrWrongRepository) {
+			err := use(g)
+			if stays {
+				if err != nil {
+					t.Errorf("got %v, but the folder never went away", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrWrongRepository) {
 				t.Errorf("got %v, want ErrWrongRepository", err)
+			}
+			if _, err := os.Stat(filepath.Join(path, "p")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("something was written to the other repository: %v", err)
 			}
 		})
 	}

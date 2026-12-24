@@ -495,6 +495,10 @@ func repositoryID(ctx context.Context, cfg Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return parseID(data)
+}
+
+func parseID(data []byte) (string, error) {
 	f, err := format.ParseKopiaRepositoryJSON(data)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrNotARepository, err)
@@ -512,12 +516,20 @@ func readFormat(ctx context.Context, cfg Config) ([]byte, error) {
 	if cfg.S3 != nil {
 		return readS3Format(ctx, cfg.S3)
 	}
-	if _, err := os.Stat(cfg.Path); errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
-	}
-	data, err := os.ReadFile(filepath.Join(cfg.Path, format.KopiaRepositoryBlobID+".f"))
+	root, err := os.OpenRoot(cfg.Path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrNotARepository, cfg.Path)
+		return nil, fmt.Errorf("%w: %s", ErrTargetMissing, cfg.Path)
+	} else if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return readFolderFormat(root)
+}
+
+func readFolderFormat(root *os.Root) ([]byte, error) {
+	data, err := root.ReadFile(format.KopiaRepositoryBlobID + ".f")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNotARepository, root.Name())
 	}
 	return data, err
 }
