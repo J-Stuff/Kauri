@@ -45,6 +45,9 @@ func TestRows(t *testing.T) {
 		{with(func(j *agent.JobOverview) { j.SnapshotWarned = true }), "Backed up, but there was a problem with a snapshot", Warning},
 		{with(func(j *agent.JobOverview) { j.FilesGone, j.Problems = true, 1 }), "Most files are gone since an earlier backup", Warning},
 		{with(func(j *agent.JobOverview) { j.Failed, j.FilesGone = true, true }), "Failed today 02:00", Bad},
+		{with(func(j *agent.JobOverview) { j.CheckFailed = true }), "Backed up, but its backups couldn't be checked", Warning},
+		{with(func(j *agent.JobOverview) { j.Damaged, j.Offline, j.Failed = true, true, true }), "Some of its backups are damaged", Bad},
+		{with(func(j *agent.JobOverview) { j.Damaged, j.Waiting = true, true }), "Waiting to start", Busy},
 		{with(func(j *agent.JobOverview) { j.Failed, j.Waiting = true, true }), "Waiting to start", Busy},
 		{with(func(j *agent.JobOverview) { j.Running, j.Waiting = now, true }), "Running since today 09:00", Busy},
 	} {
@@ -118,6 +121,42 @@ func TestDetails(t *testing.T) {
 	}
 	if text := fmt.Sprint(Details(s, "gone", now)); !strings.Contains(text, "no job named gone") {
 		t.Errorf("got %s", text)
+	}
+}
+
+func TestDetailsSayWhatChecksFound(t *testing.T) {
+	bad := []repo.DamagedBackup{{ID: "k1"}, {ID: "k2"}}
+	for name, test := range map[string]struct {
+		checks agent.Checks
+		label  string
+		want   []string // none means that there is no such label
+	}{
+		"never":              {agent.Checks{}, "Last checked", nil},
+		"good":               {agent.Checks{Quick: &agent.Check{Start: now}}, "Last checked", []string{"2026-03-01 09:00"}},
+		"good, so no damage": {agent.Checks{Quick: &agent.Check{Start: now}}, "Damaged backups", nil},
+		"damage":             {agent.Checks{Quick: &agent.Check{Damaged: bad}}, "Damaged backups", []string{"2 backups can't", "kauri check disk"}},
+		"damage only a full check sees": {agent.Checks{Quick: &agent.Check{}, Full: &agent.Check{Damaged: bad[:1]}},
+			"Damaged backups", []string{"1 backup can't", "kauri check disk --full"}},
+		"failed": {agent.Checks{Failed: &agent.FailedCheck{Start: now, Error: "no\x1b"}}, "The last check failed", []string{"2026-03-01 09:00", `"no\x1b"`}},
+	} {
+		s := agent.Status{
+			Repositories: []agent.Repository{{Name: "disk", Checks: test.checks}},
+			Jobs:         []agent.Job{{Name: "docs", Repository: "disk"}},
+		}
+		got := ""
+		for _, d := range Details(s, "docs", now) {
+			if d.Label == test.label {
+				got = d.Text
+			}
+		}
+		if (got == "") != (test.want == nil) {
+			t.Errorf("%s: %q", name, got)
+		}
+		for _, want := range test.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: no %q in %q", name, want, got)
+			}
+		}
 	}
 }
 

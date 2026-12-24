@@ -58,6 +58,8 @@ func state(j agent.JobOverview, now time.Time) (string, Level) {
 		return "Running since " + when(j.Running, now), Busy
 	case j.Waiting:
 		return "Waiting to start", Busy
+	case j.Damaged:
+		return "Some of its backups are damaged", Bad
 	case j.LastStart.IsZero():
 		return "Hasn't run yet", None
 	case j.Offline:
@@ -72,6 +74,8 @@ func state(j agent.JobOverview, now time.Time) (string, Level) {
 		return "Backed up, but there was a problem with a snapshot", Warning
 	case j.Warned:
 		return "Backed up, but the upkeep after it failed", Warning
+	case j.CheckFailed:
+		return "Backed up, but its backups couldn't be checked", Warning
 	}
 	return "Good", Good
 }
@@ -122,6 +126,7 @@ func details(s agent.Status, j agent.Job, now time.Time) []Detail {
 	for _, r := range s.Repositories {
 		if r.Name == j.Repository {
 			d = append(d, Detail{"Backed up to", fmt.Sprintf("%s (%s)", Location(r.Target), r.Name)})
+			d = append(d, checks(r)...)
 		}
 	}
 	d = append(d, Detail{"Runs", schedule(j.Schedule)}, Detail{"Keeps", j.Keep.String() + " backups"})
@@ -165,6 +170,31 @@ func details(s agent.Status, j agent.Job, now time.Time) []Detail {
 		good = when(j.LastSuccess, now)
 	}
 	return append(d, Detail{"Last good backup", good})
+}
+
+// checks says what is known about whether the backups can still be restored.
+func checks(r agent.Repository) (d []Detail) {
+	c := r.Checks
+	if n := len(c.Damaged()); n > 0 {
+		full := ""
+		if c.Full != nil && len(c.Full.Damaged) > 0 {
+			full = " --full" // a quick check may not see it
+		}
+		d = append(d, Detail{"Damaged backups", fmt.Sprintf(
+			"%s can't be restored completely. To see which files, and what to do, run as administrator: kauri check %s%s",
+			plural(n, "backup", "backups"), r.Name, full)})
+	}
+	if c.Failed != nil {
+		d = append(d, Detail{"The last check failed", Date(c.Failed.Start) + ": " + Show(c.Failed.Error)})
+	}
+	last := c.Quick
+	if last == nil {
+		last = c.Full
+	}
+	if last != nil {
+		d = append(d, Detail{"Last checked", Date(last.Start)})
+	}
+	return d
 }
 
 // Location says where a repository is.
