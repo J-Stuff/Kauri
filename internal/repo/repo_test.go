@@ -517,7 +517,7 @@ func TestReadOnlyKeepsNoCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	for p := range readTree(t, cfg.StateDir) {
-		if p != "." && p != id+".config" {
+		if p != "." {
 			t.Errorf("%s was left in the state folder", p)
 		}
 	}

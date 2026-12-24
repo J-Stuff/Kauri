@@ -15,7 +15,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -434,38 +433,30 @@ func filesHolding(t *testing.T, dir, text string) []string {
 	return found
 }
 
-// Kopia needs the credentials in its local connection file.
-func TestS3CredentialsOnDiskAreOnlyForTheOwner(t *testing.T) {
+// Kopia wants the credentials in a file, which is only there while it opens the
+// repository. v0.1.0-beta.1 left it behind.
+func TestS3CredentialsAreNotLeftOnDisk(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no permission bits; the file inherits its folder's access list")
-	}
 	s := s3ForTest(t)
 	cfg, id := s.createRepo(t)
-	for _, existing := range []bool{false, true} {
-		cfg := withS3(t, cfg, func(*repo.S3) {})
-		if existing {
-			// Kopia gives the new file the permissions of the one it replaces.
-			old := filepath.Join(cfg.StateDir, id+".config")
-			write(t, old, []byte("{}"))
-			if err := os.Chmod(old, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		openRepo(t, cfg, id)
-		files := filesHolding(t, cfg.StateDir, s.secretKey)
-		if len(files) == 0 {
-			t.Error("found no file with the credentials; is this test still needed?")
-		}
-		for _, f := range files {
-			info, err := os.Stat(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if info.Mode().Perm()&0o077 != 0 {
-				t.Errorf("replacing=%v: %s has mode %v", existing, f, info.Mode())
-			}
-		}
+	write(t, filepath.Join(cfg.StateDir, id+".config"), []byte(s.secretKey))
+	r := openRepo(t, cfg, id)
+	b := backup(t, r, sourceTree(t))
+	if err := r.Maintain(context.Background()); err != nil {
+		t.Error(err)
+	}
+	if err := r.Restore(context.Background(), b.ID, filepath.Join(t.TempDir(), "d"), repo.RestoreOptions{}); err != nil {
+		t.Error(err)
+	}
+	if found := filesHolding(t, cfg.StateDir, s.secretKey); len(found) > 0 {
+		t.Errorf("the secret key is in %v", found)
+	}
+
+	if _, err := repo.Open(context.Background(), cfg, id, newKey()); err == nil {
+		t.Error("opened with another key")
+	}
+	if found := filesHolding(t, cfg.StateDir, s.secretKey); len(found) > 0 {
+		t.Errorf("after a failure the secret key is in %v", found)
 	}
 }
 

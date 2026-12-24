@@ -213,8 +213,15 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	}
 	configFile := filepath.Join(stateDir, id+".config")
 	// This file will hold the storage credentials. Kopia makes a new one that
-	// only its owner can read, but would copy the permissions of an old one.
-	if err := os.Remove(configFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// only its owner can read, but would copy the permissions of an old one. It
+	// only needs the file until the repository is open.
+	remove := func() error {
+		if err := os.Remove(configFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := remove(); err != nil {
 		return nil, "", err
 	}
 	cache := content.CachingOptions{
@@ -224,6 +231,11 @@ func connect(ctx context.Context, cfg Config, id string, key recoverykey.Key) (k
 	}
 	if cfg.ReadOnly {
 		// An old cache only takes up space, so it's no reason not to restore.
+	defer func() {
+		if err := remove(); err != nil {
+			slog.Warn("a file with the storage credentials couldn't be deleted", "error", err)
+		}
+	}()
 		if err := os.RemoveAll(cache.CacheDirectory); err != nil {
 			slog.Warn("an old cache couldn't be deleted", "error", err)
 		}
