@@ -33,12 +33,32 @@ skips the signature check for this one package only.
 `kauri status` shows whether the service is running. On Linux, put `sudo` in front
 of every `kauri` command.
 
+**From the first beta:** install the new version over the old one. Your settings,
+keys and backups stay. If a recovery kit is for S3 storage, save a new one with
+`kauri repo kit NAME --kit FILE`: the old one has a command without your S3 keys,
+which doesn't work.
+
 ## 2. Back up
 
 Make an empty folder on another disk or a file share for the backups, then:
 
 ```sh
 kauri repo create test --path BACKUP-FOLDER --kit recovery-kit.txt
+```
+
+On Windows, give the kit a full path, such as
+`--kit C:\Users\YOU\Documents\recovery-kit.txt`, and a file share its full name and
+a login. A drive letter for a share doesn't work, because the service doesn't have
+it. On Linux, mount the share and use its folder.
+
+```sh
+kauri repo create test --path \\nas\backup\kauri --smb-user NAS\me --kit KIT-FILE
+```
+
+For S3 storage, Kauri asks for the keys. Some servers also need `--s3-region`.
+
+```sh
+kauri repo create test --s3-endpoint SERVER --s3-bucket BUCKET --kit KIT-FILE
 ```
 
 Save the recovery kit somewhere else, such as on paper or in a password manager.
@@ -72,9 +92,10 @@ without Kauri**. The second matters most: your backups must never depend on Kaur
 - Unplug the disk, or turn off the file share, during a backup. The backup must
   fail, say why, and work again once the disk is back. A failed job runs again
   within the hour, but only for the folders that failed.
-- With backups on a USB disk, unplug it between backups. `kauri status` must say
-  that the job was skipped, not that it worked. Plug it in again, with another
-  drive letter if you can: the job must run within a minute or two.
+- With backups on a USB disk, unplug it and wait until the next backup is due, up
+  to an hour here. `kauri status` must then say that the job was skipped, not that
+  it worked. Plug it in again, with another drive letter if you can: the job must
+  run within a minute or two.
 - Restart the computer during a backup.
 - Look at what `kauri backup` says about a snapshot. If it read the files from one,
   back up a folder while a program changes the files in it, such as a mail program
@@ -104,15 +125,17 @@ service's log, after taking out anything private, such as names of folders:
 
 ## Not tested yet
 
-- S3 storage other than VersityGW, such as Amazon S3, Backblaze B2 or MinIO
+- S3 storage from a cloud provider, such as Amazon S3 or Backblaze B2: only the
+  servers VersityGW and MinIO, on the same computer
 - file shares on a real NAS: only Windows' own server and Samba, on the same
   computer
-- Windows and Linux on ARM processors; there is an ARM package for Linux, but
-  nobody has run it
-- backups of more than a few hundred megabytes on Windows or Linux; 5 GB in
-  100,000 files was tried, but only on a Mac
-- backups that take more than a few minutes
+- upgrading from the first beta: only from a test version made from the new code
+- backups of more than about 5 GB or 100,000 files
+- backups that take more than about an hour
 - folders of the real OneDrive, Dropbox or another cloud program: only files that a
   test made with the same Windows functions
-- Linux distributions other than Ubuntu and Red Hat Enterprise Linux 9
-- Windows' own versions 10 and 11: the tests run on Windows Server
+- Linux distributions other than Ubuntu, Debian 12 and 13, Fedora 45, Red Hat
+  Enterprise Linux 9, AlmaLinux 10 and openSUSE Leap 16.1; all but Ubuntu were
+  only tried in containers
+- Windows 10, and Windows 11 on an Intel or AMD processor: the tests run on
+  Windows Server, and on Windows 11 with an ARM processor

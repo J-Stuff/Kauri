@@ -16,7 +16,7 @@ it safely, and lists what hasn't been tested.
 What works today is a background service and a command line that controls it.
 They back up folders to a local folder, a file share or S3-compatible storage, on
 a schedule if you like, leave out files you name, delete old backups by the rules
-you set, and restore. S3 has only been tested with one server, VersityGW.
+you set, and restore. S3 has only been tested with two servers, VersityGW and MinIO.
 
 [What a backup holds](docs/what-is-backed-up.md) lists what isn't kept, such as
 NTFS permissions, and which old backups are deleted.
@@ -39,14 +39,16 @@ Known limitations:
 - On Windows, files that OneDrive, Dropbox or a similar program keeps only online
   aren't in your backups. Kauri doesn't download them: it leaves them out, and says
   how many and which. If such a file was on this computer at the last backup and
-  hasn't changed since, the new backup keeps its contents. To back up everything,
-  have the cloud program keep the files on this computer.
+  hasn't changed since, the new backup keeps its contents. If the list of what's
+  in a folder is itself only online, nothing in that folder is backed up. To back
+  up everything, have the cloud program keep the files on this computer.
 - On Linux, Kauri can't tell which files of a mounted cloud folder are only
   online, so a backup downloads them. Exclude such a folder if you don't want that.
 - Files and folders whose names end in `.kopia-entry`, or on Linux aren't valid
   UTF-8, can't be backed up. On Windows, neither can names that end in a dot or a
   space, if Kauri reads the files without a snapshot. Kauri leaves all of these out
   and names them.
+- In the folder that holds the backups, a link to a folder outside it doesn't work.
 - Windows allows one login for each file server, so Kauri can't use two different
   users on the same server at once.
 - The `kopia` tool gives a restored folder the modified time of the newest file
@@ -95,7 +97,7 @@ sudo ./kauri job set docs --repo disk --source ~/Documents \
 ```
 
 A folder that is left out is left out as a whole. To keep one file in it, leave out
-what it holds instead: `--exclude "/cache/*" --exclude "!/cache/keep.txt"`.
+what it holds instead: `--exclude '/cache/*' --exclude '!/cache/keep.txt'`.
 
 The target folder must exist and be empty. The recovery kit holds the only key
 to your backups, and the commands to restore them without Kauri. Kauri won't use
