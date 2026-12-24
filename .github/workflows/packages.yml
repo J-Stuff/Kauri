@@ -70,6 +70,126 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # The window needs CGO and Qt, unlike the rest. Built on the oldest system that
+  # has a new enough Qt, so that the packages work on newer ones too.
+  gui:
+    name: Window (Linux)
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 45
+    env:
+      GOFLAGS: -buildvcs=false # the checkout belongs to another user
+    steps:
+      - name: Install Qt
+        run: |
+          apt-get update -q
+          apt-get install -qy ca-certificates curl fonts-dejavu-core g++ git pkg-config qt6-base-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install go-licenses and nfpm
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+      # The Go code of Qt's bindings is generated, and takes long to check.
+      - name: go vet
+        run: go vet -tags qt ./cmd/kauri-gui
+      - name: go test
+        run: |
+          mkdir pictures
+          go test -v -tags qt ./cmd/kauri-gui -args "-pictures=$PWD/pictures"
+      - name: go-licenses
+        env:
+          # As in ci.yml, which can't check this program without Qt.
+          ALLOWED: MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,Zlib,BSD-0-Clause,Unlicense,CC0-1.0,LGPL-3.0,GPL-3.0,AGPL-3.0
+        run: |
+          GOROOT=$(go env GOROOT) GOFLAGS="$GOFLAGS -tags=qt" \
+            go-licenses check ./cmd/kauri-gui --allowed_licenses="$ALLOWED"
+      # Not named installers-*, which a release publishes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-pictures
+          path: pictures/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build
+        run: packaging/build-gui.sh "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-gui-linux-amd64
+          path: dist/
+          if-no-files-found: error
+
+  try-gui:
+    name: Window (${{ matrix.image }})
+    needs: [linux, gui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:24.04", "fedora:latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*linux*
+          path: dist
+          merge-multiple: true
+      - name: Install and start it
+        run: |
+          docker run --rm --volume "$PWD:/kauri:ro" "$IMAGE" \
+            /kauri/packaging/test-install-gui.sh /kauri/dist
+        env:
+          IMAGE: ${{ matrix.image }}
+
+  # A container has no polkit that works, so this runs on the runner itself.
+  polkit:
+    name: Approval by an administrator (Linux)
+    needs: [linux, gui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*linux*
+          path: dist
+          merge-multiple: true
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy polkitd ./dist/kauri_*_amd64.deb ./dist/kauri-gui_*_amd64.deb
+      - name: Ask with and without approval
+        run: |
+          prove() { # what polkit will say
+            KAURI_TEST_PKEXEC=$1 go test -count=1 -v ./internal/elevate -run '^TestPkexec$' | tee proof.log
+            grep -q -e '--- PASS: TestPkexec' proof.log
+          }
+          rule() { # an answer from polkit in place of a person's
+            sudo tee /etc/polkit-1/rules.d/00-kauri-test.rules > /dev/null <<EOF
+          polkit.addRule(function(action, subject) {
+            if (action.id == "io.github.j-stuff.kauri.run") return polkit.Result.$1;
+          });
+          EOF
+            sudo systemctl restart polkit
+          }
+          # Nobody is there to approve it.
+          rule AUTH_ADMIN
+          prove no
+          rule YES
+          prove yes
+
   windows:
     name: Installers (Windows)
     runs-on: windows-latest

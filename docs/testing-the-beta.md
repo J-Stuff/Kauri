@@ -30,6 +30,10 @@ Fedora 45 and later may refuse the package because it isn't signed. If you accep
 that, install it with `sudo rpm -U --nosignature ./kauri-VERSION.x86_64.rpm`. This
 skips the signature check for this one package only.
 
+**The window, on Linux only:** install `kauri-gui` the same way, together with
+`kauri`. It needs Debian 12, Ubuntu 24.04, a recent Fedora or something newer. It
+can do the steps below too, except those in part 4 that need a prompt.
+
 `kauri status` shows whether the service is running. On Linux, put `sudo` in front
 of every `kauri` command.
 
@@ -130,6 +134,8 @@ service's log, after taking out anything private, such as names of folders:
 
 ## Not tested yet
 
+- the window (`kauri-gui`) by people: only automatic tests have used it, and none
+  on a real desktop with a screen reader
 - S3 storage from a cloud provider, such as Amazon S3 or Backblaze B2: only the
   servers VersityGW and MinIO, on the same computer
 - file shares on a real NAS: only Windows' own server and Samba, on the same
