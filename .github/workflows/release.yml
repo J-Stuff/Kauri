@@ -43,34 +43,113 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
 
-  publish:
-    name: Publish
-    needs: packages
+  # Records on GitHub which workflow run and commit the files came from. A job of
+  # its own, so that no job can both do that and change a release.
+  attest:
+    name: Attest
+    needs: [version, packages]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: installers-*
           path: files
           merge-multiple: true
-      - name: Publish a pre-release
+      - name: Check that every file is there, and nothing else
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           cd files
           # GitHub would rename these, and then SHA256SUMS would be wrong.
           for file in *~*; do mv -- "$file" "${file/\~/-}"; done
+          diff <(sort <<EOF
+          kauri_${VERSION}_amd64.deb
+          kauri_${VERSION}_arm64.deb
+          kauri-${VERSION}-1.x86_64.rpm
+          kauri-${VERSION}-1.aarch64.rpm
+          kauri_${VERSION}_amd64.msi
+          kauri-gui_${VERSION}_amd64.deb
+          kauri-gui-${VERSION}-1.x86_64.rpm
+          kauri_${VERSION}_linux_amd64.cdx.json
+          kauri_${VERSION}_linux_arm64.cdx.json
+          kauri_${VERSION}_windows_amd64.cdx.json
+          kauri-gui_${VERSION}_linux_amd64.cdx.json
+          EOF
+          ) <(printf '%s\n' * | sort)
           sha256sum -- * > SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: files/*
+      # Not named installers-*, which this job collects.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: files/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: files
+      # The same check that the release notes tell people to do.
+      - name: Check the files
+        run: |
+          cd files
+          sha256sum --check --strict SHA256SUMS
+          for file in *; do
+            gh attestation verify "$file" --repo "$GH_REPO" --source-ref "$GITHUB_REF"
+          done
+      # gh keeps the release a draft, which only maintainers see, until every
+      # file is there.
+      - name: Publish a pre-release
+        run: |
+          cd files
           cat > ../notes.md <<'NOTES'
           Kauri is in beta. Only use it for data that you have another copy of.
 
+          | Your computer | File |
+          | --- | --- |
+          | Windows 10 or 11, Intel or AMD | `.msi` |
+          | Windows 11 on ARM | the same `.msi` |
+          | Debian, Ubuntu or similar, Intel or AMD | `amd64.deb` |
+          | Debian, Ubuntu or similar, ARM | `arm64.deb` |
+          | Fedora, Red Hat or similar, Intel or AMD | `x86_64.rpm` |
+          | Fedora, Red Hat or similar, ARM | `aarch64.rpm` |
+
+          `kauri-gui` is the window, for Linux on Intel or AMD only. Install it
+          together with `kauri`.
+
           The installers aren't signed, so Windows warns about an unknown
-          publisher. `SHA256SUMS` shows whether a download is damaged; it doesn't
-          prove who made it.
+          publisher. You can check that a file was made by a workflow in this
+          repository, and that nobody changed it since. With the
+          [GitHub CLI](https://cli.github.com) and a GitHub account, run:
+
+          ```sh
+          gh attestation verify FILE --repo J-Stuff/Kauri
+          ```
+
+          That doesn't replace a signature: Windows still warns. It tells you where
+          the file came from, not that Kauri has no bugs. `SHA256SUMS` only shows
+          whether a download is damaged.
+
+          The `.cdx.json` files list the Go modules in each program, for tools that
+          look for known security problems.
           NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
             --title "Kauri ${GITHUB_REF_NAME#v}" --notes-file ../notes.md -- *

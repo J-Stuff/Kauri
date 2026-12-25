@@ -4,8 +4,9 @@
 #
 # usage: packaging/build.sh VERSION linux|windows ARCH
 #
-# Puts installers in dist/. VERSION is like 0.1.0 or 0.1.0-beta.1. Needs
-# go-licenses, and nfpm for Linux or WiX 5 for Windows, which only runs there.
+# Puts installers and a list of the Go modules in the program in dist/. VERSION is
+# like 0.1.0 or 0.1.0-beta.1. Needs go-licenses, cyclonedx-gomod, and nfpm for
+# Linux or WiX 5 for Windows, which only runs there.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,6 +19,10 @@ mkdir -p dist
 exe=kauri
 if [ "$goos" = windows ]; then exe=kauri.exe; fi
 CGO_ENABLED=0 GOOS=$goos go build -trimpath -ldflags="-s -w -X main.packageVersion=$VERSION" -o "$BUILD/$exe" ./cmd/kauri
+
+# Read from the program itself, so it lists what is really in there.
+cyclonedx-gomod bin -json -std -version "v$VERSION" \
+  -output "dist/kauri_${VERSION}_${goos}_$GOARCH.cdx.json" "$BUILD/$exe"
 
 # Their licenses ask for a copy of the notices with every program that has the
 # code in it. go-licenses uses GOROOT to recognize the standard library.
