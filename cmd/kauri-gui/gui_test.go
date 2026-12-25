@@ -472,9 +472,9 @@ func TestRestoreWithKit(t *testing.T) {
 	g.press("Close")
 	g.idle()
 	want := []string{
-		fmt.Sprintf(`["restore" "--kit=%s" "--path=%s"]`, file, disk),
-		fmt.Sprintf(`["restore" "--kit=%s" "--path=%s"]`, file, moved),
-		fmt.Sprintf(`["restore" "--kit=%s" "--path=%s" "k2" %q]`, file, moved, folder),
+		fmt.Sprintf(`["restore" %q %q]`, "--kit="+file, "--path="+disk),
+		fmt.Sprintf(`["restore" %q %q]`, "--kit="+file, "--path="+moved),
+		fmt.Sprintf(`["restore" %q %q "k2" %q]`, "--kit="+file, "--path="+moved, folder),
 	}
 	if got := g.called(3); !slices.Equal(got, want) {
 		t.Errorf("ran %s, want %s", got, want)
@@ -523,8 +523,8 @@ func TestSetup(t *testing.T) {
 	g.press("Later")
 	g.idle()
 	want := []string{
-		fmt.Sprintf(`["repo" "create" "--path=%s" "usb-disk"]`, disk),
-		fmt.Sprintf(`["job" "set" "--new" "--repo=usb-disk" "--schedule=daily 12:00" "--source=%s" "--keep-daily=7" "--keep-weekly=4" "--keep-monthly=12" "documents"]`, docs),
+		fmt.Sprintf(`["repo" "create" %q "usb-disk"]`, "--path="+disk),
+		fmt.Sprintf(`["job" "set" "--new" "--repo=usb-disk" "--schedule=daily 12:00" %q "--keep-daily=7" "--keep-weekly=4" "--keep-monthly=12" "documents"]`, "--source="+docs),
 	}
 	if got := g.called(2); !slices.Equal(got, want) {
 		t.Errorf("ran %s, want %s", got, want)
@@ -559,13 +559,13 @@ func TestSetupConfirmLater(t *testing.T) {
 // TestRealCommand uses the real kauri command and service, from the first
 // repository to a restored file.
 func TestRealCommand(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the service's address is made for Unix here")
+	base, kauri, address := t.TempDir(), filepath.Join(t.TempDir(), "kauri.exe"), fmt.Sprintf(`\\.\pipe\kauri-test-%d`, os.Getpid())
+	if runtime.GOOS != "windows" {
+		// t.TempDir is too long for a socket's address on macOS.
+		base = must(os.MkdirTemp("/tmp", "kauri"))
+		t.Cleanup(func() { os.RemoveAll(base) })
+		address = filepath.Join(base, "run", "kauri.sock")
 	}
-	// t.TempDir is too long for a socket's address on macOS.
-	base := must(os.MkdirTemp("/tmp", "kauri"))
-	t.Cleanup(func() { os.RemoveAll(base) })
-	kauri, address := filepath.Join(t.TempDir(), "kauri"), filepath.Join(base, "run", "kauri.sock")
 	build := exec.Command("go", "build", "-o", kauri, "../kauri")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {

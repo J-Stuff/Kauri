@@ -71,7 +71,8 @@ func kauriCommand() string {
 	if err != nil {
 		return `C:\Program Files\Kauri\kauri.exe`
 	}
-	return filepath.Join(filepath.Dir(self), "kauri.exe")
+	// The window has a folder of its own inside Kauri's: see kauri.wxs.
+	return filepath.Join(filepath.Dir(filepath.Dir(self)), "kauri.exe")
 }
 
 // service is what anyone in the group may ask the service.
