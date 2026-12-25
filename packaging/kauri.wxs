@@ -11,6 +11,8 @@
                   DowngradeErrorMessage="A newer version of Kauri is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/J-Stuff/Kauri" />
+    <Icon Id="kauri.ico" SourceFile="!(bindpath.packaging)\kauri-gui.ico" />
+    <Property Id="ARPPRODUCTICON" Value="kauri.ico" />
 
     <!-- Any user can repair a program, and that must not stop a backup or restart
          the computer. A repair replaces kauri.exe while the service uses it, and
@@ -20,24 +22,55 @@
       <StopServices Condition="NOT REINSTALL" />
     </InstallExecuteSequence>
 
+    <Feature Id="Kauri" Title="Kauri" AllowAbsent="no" AllowAdvertise="no">
+      <ComponentRef Id="Service" />
+      <ComponentGroupRef Id="Licenses" />
+    </Feature>
+    <!-- For a server without a desktop, ADDLOCAL=Kauri leaves this out. Upgrades
+         keep that choice. -->
+    <Feature Id="Window" Title="Kauri's window" AllowAdvertise="no">
+      <ComponentRef Id="Window" />
+      <ComponentGroupRef Id="Qt" />
+    </Feature>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Kauri">
-        <!-- Settings, keys and backups aren't listed anywhere here, so
-             uninstalling leaves them alone. -->
-        <Component Id="Service">
-          <File Id="KauriExe" Source="!(bindpath.build)\kauri.exe" KeyPath="yes" />
-          <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set"
-                       Permanent="no" System="yes" />
-          <!-- With no account named, Windows uses LocalSystem. -->
-          <ServiceInstall Name="Kauri" DisplayName="Kauri backup service"
-                          Description="Runs Kauri backups when they are due."
-                          Type="ownProcess" Start="auto" ErrorControl="normal"
-                          Arguments="service run" />
-          <ServiceControl Id="Control" Name="Kauri" Start="install" Stop="both"
-                          Remove="uninstall" Wait="yes" />
-        </Component>
-        <Files Include="!(bindpath.build)\licenses\**" Subdirectory="licenses" />
+        <!-- A folder of its own, because Kauri's is in PATH. There, other programs
+             could load these parts of Qt in place of their own. -->
+        <Directory Id="WINDOWFOLDER" Name="window" />
       </Directory>
     </StandardDirectory>
+
+    <!-- Settings, keys and backups aren't listed anywhere here, so uninstalling
+         leaves them alone. -->
+    <Component Id="Service" Directory="INSTALLFOLDER">
+      <File Id="KauriExe" Source="!(bindpath.build)\kauri.exe" KeyPath="yes" />
+      <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set"
+                   Permanent="no" System="yes" />
+      <!-- With no account named, Windows uses LocalSystem. -->
+      <ServiceInstall Name="Kauri" DisplayName="Kauri backup service"
+                      Description="Runs Kauri backups when they are due."
+                      Type="ownProcess" Start="auto" ErrorControl="normal"
+                      Arguments="service run" />
+      <ServiceControl Id="Control" Name="Kauri" Start="install" Stop="both"
+                      Remove="uninstall" Wait="yes" />
+    </Component>
+    <ComponentGroup Id="Licenses" Directory="INSTALLFOLDER">
+      <Files Include="!(bindpath.build)\licenses\**" Subdirectory="licenses" />
+    </ComponentGroup>
+
+    <Component Id="Window" Directory="WINDOWFOLDER">
+      <File Id="KauriGuiExe" Source="!(bindpath.window)\kauri-gui.exe" KeyPath="yes">
+        <Shortcut Id="StartMenu" Name="Kauri" Directory="ProgramMenuFolder" Advertise="no"
+                  Description="See your backups and restore files" />
+      </File>
+    </Component>
+    <!-- Qt, the compiler's libraries and the licenses. -->
+    <ComponentGroup Id="Qt" Directory="WINDOWFOLDER">
+      <Files Include="!(bindpath.window)\**">
+        <Exclude Files="!(bindpath.window)\kauri-gui.exe" />
+      </Files>
+    </ComponentGroup>
   </Package>
 </Wix>
