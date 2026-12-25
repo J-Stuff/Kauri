@@ -35,7 +35,7 @@ function Save-Window($name, $part) {
   $picture = New-Object Drawing.Bitmap ([int]$area.Width), ([int]$area.Height)
   $graphics = [Drawing.Graphics]::FromImage($picture)
   $target = $graphics.GetHdc()
-  $drawn = [Kauri.Native]::PrintWindow([IntPtr]$part.Current.NativeWindowHandle, $target, 2) # 2: all of its content
+  $drawn = [Kauri.Native]::PrintWindow([IntPtr]$part.Current.NativeWindowHandle, $target, 3) # 3: without title bar and borders, as in $area; and all of its content
   $graphics.ReleaseHdc($target)
   if (!$drawn) { Stop-Test "Windows can't draw the window for the picture $name" }
   $picture.Save((Join-Path $Pictures "$name.png"))
