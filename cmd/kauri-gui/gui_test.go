@@ -124,6 +124,10 @@ func fakeKauri(args []string, channel string) int {
 		if slices.Contains(args, "k2") {
 			return finish("Restored.\n", nil)
 		}
+		if os.Getenv(testMemory) == "1" {
+			w.SetResult(elevate.Result{Backups: manyBackups()})
+			break
+		}
 		w.SetResult(elevate.Result{Backups: []repo.Backup{
 			{ID: "k1", Source: "/home/kim/Documents", Start: day, Files: 1190, Bytes: 3_300_000_000},
 			{ID: "k2", Source: "/home/kim/Documents", Start: day.AddDate(0, 0, 1), Files: 1200, Bytes: 3_400_000_000, ProblemCount: 2},

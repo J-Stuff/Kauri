@@ -4,7 +4,7 @@
 # usage: powershell -File packaging\test-install-gui.ps1 PICTURES
 #
 # Uses the installed window for Windows as a screen reader would, and saves
-# pictures of the screen in the folder PICTURES. Run it after test-install.sh,
+# pictures of it in the folder PICTURES. Run it after test-install.sh,
 # which leaves a backup behind, on a computer you can throw away, as an
 # administrator whom Windows doesn't ask for approval.
 param([Parameter(Mandatory)][string]$Pictures)
@@ -15,15 +15,34 @@ $null = New-Item -ItemType Directory -Force $Pictures
 $kauri = Join-Path $env:ProgramFiles 'Kauri'
 $folder = Join-Path $kauri 'window'
 
-function Save-Picture($name) {
+Add-Type -Namespace Kauri -Name Native -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint flags);
+'@
+
+function Save-Screen($name) {
   $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $picture = New-Object Drawing.Bitmap $area.Width, $area.Height
   [Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
   $picture.Save((Join-Path $Pictures "$name.png"))
 }
 
+# Saves the window that has this part in it. Windows draws it for this, so that
+# it doesn't matter what covers it: on a new Windows 11 that is a welcome screen.
+function Save-Window($name, $part) {
+  $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+  while ($part.Current.ControlType -ne [Windows.Automation.ControlType]::Window) { $part = $walker.GetParent($part) }
+  $area = $part.Current.BoundingRectangle
+  $picture = New-Object Drawing.Bitmap ([int]$area.Width), ([int]$area.Height)
+  $graphics = [Drawing.Graphics]::FromImage($picture)
+  $target = $graphics.GetHdc()
+  $drawn = [Kauri.Native]::PrintWindow([IntPtr]$part.Current.NativeWindowHandle, $target, 2) # 2: all of its content
+  $graphics.ReleaseHdc($target)
+  if (!$drawn) { Stop-Test "Windows can't draw the window for the picture $name" }
+  $picture.Save((Join-Path $Pictures "$name.png"))
+}
+
 function Stop-Test($why) {
-  Save-Picture 'failed'
+  Save-Screen 'failed'
   Write-Host "The window has:"
   Get-Parts | ForEach-Object { Write-Host "  $($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" }
   throw "FAILED: $why"
@@ -70,10 +89,9 @@ foreach ($try in 1..60) {
   if ($window) { break }
   Start-Sleep -Milliseconds 500
 }
-if (!$window) { Save-Picture 'failed'; throw "FAILED: the window didn't open" }
+if (!$window) { Save-Screen 'failed'; throw "FAILED: the window didn't open" }
 $null = $window.Handle # without this, PowerShell can't tell its exit code later
-$null = Wait-Part '*docs*'
-Save-Picture 'jobs'
+Save-Window 'jobs' (Wait-Part '*docs*')
 $strange = $window.Modules | Where-Object { $_.ModuleName -match '^(Qt6|lib|qwindows)' -and $_.FileName -notlike "$folder\*" }
 if ($strange) { Stop-Test "it uses $($strange.FileName)" }
 
@@ -86,11 +104,11 @@ if ($memory -gt 50) { Stop-Test 'that is more than 50 MB' }
 Write-Host '== Use the kauri command as an administrator'
 Push-Button 'Restore files*'
 $null = Wait-Part 'Restore files from disk'
-$null = Wait-Part 'Restore' 'Button' # there is a backup to restore
-Save-Picture 'restore'
+$restore = Wait-Part 'Restore' 'Button' # there is a backup to restore
+Save-Window 'restore' $restore
 Push-Button 'Restore'
 $said = Wait-Part 'The files are in*'
-Save-Picture 'restored'
+Save-Window 'restored' $said
 $restored = $said.Current.Name -replace '^The files are in (.*)\.$', '$1'
 Get-ChildItem -LiteralPath $restored -Recurse | ForEach-Object { Write-Host "  $($_.FullName)" }
 $file = Join-Path $restored 'file.txt'

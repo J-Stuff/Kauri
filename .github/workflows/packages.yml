@@ -86,7 +86,7 @@ jobs:
       - name: Install Qt
         run: |
           apt-get update -q
-          apt-get install -qy ca-certificates curl fonts-dejavu-core g++ git pkg-config qt6-base-dev
+          apt-get install -qy ca-certificates curl fonts-dejavu-core g++ git pkg-config qt6-base-dev xauth xvfb
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -108,6 +108,14 @@ jobs:
         run: |
           mkdir pictures
           go test -v -tags qt ./cmd/kauri-gui -args "-pictures=$PWD/pictures"
+      # On its own, because it measures its own process, and with a screen.
+      - name: Memory
+        env:
+          KAURI_TEST_MEMORY: 1
+          QT_QPA_PLATFORM: xcb
+        run: |
+          xvfb-run -a go test -count=1 -v -tags qt ./cmd/kauri-gui -run '^TestMemory$' | tee memory.log
+          grep -q -e '--- PASS: TestMemory' memory.log
       - name: go-licenses
         env:
           # As in ci.yml, which can't check this program without Qt.
@@ -301,6 +309,13 @@ jobs:
         run: |
           mkdir pictures
           go test -v -tags qt ./cmd/kauri-gui -args "-pictures=$(cygpath -m "$PWD")/pictures"
+      - name: Memory
+        env:
+          KAURI_TEST_MEMORY: 1
+          QT_QPA_PLATFORM: windows
+        run: |
+          go test -count=1 -v -tags qt ./cmd/kauri-gui -run '^TestMemory$' | tee memory.log
+          grep -q -e '--- PASS: TestMemory' memory.log
       - name: go-licenses
         env:
           ALLOWED: MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,Zlib,BSD-0-Clause,Unlicense,CC0-1.0,LGPL-3.0,GPL-3.0,AGPL-3.0
