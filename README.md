@@ -192,6 +192,7 @@ Some tests are skipped unless you turn them on with an environment variable:
 | `KAURI_TEST_VSS=1` | Runs the Volume Shadow Copy tests, one of which installs a temporary Windows service. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_SMB_SHARE`, `KAURI_TEST_SMB_USER`, `KAURI_TEST_SMB_PASSWORD` | A share such as `\\localhost\kauri` that only this user can open, and their login. Runs the tests that log in to it, two of them from a Windows service. Windows only, and needs an administrator prompt. |
 | `KAURI_TEST_PKEXEC` | `yes` or `no`: what polkit is set up to answer without asking anyone. Runs the test that starts `kauri` as the window does. Linux only, and needs the `kauri` and `kauri-gui` packages. |
+| `KAURI_TEST_MEMORY=1` | Measures the memory that the window uses when idle and with 10,000 backups. Needs `-tags qt`, and only counts when no other test runs: `go test -tags qt -run '^TestMemory$' ./cmd/kauri-gui`. |
 | `KAURI_TEST_MOUNTED_SHARE` | A folder that a file share is mounted on. Runs the test that backs up to it. |
 | `KAURI_TEST_BIG` | How many small files to use, at least 1000. Runs a test that backs up that many files and one very large one (44 KB for each small file), changes some and restores them, and prints times and memory use. 100000 needs about 11 GB of free disk space. Also needs `KAURI_STOCK_KOPIA`. |
 | `KAURI_TEST_LONG` | A duration such as `45m`. Runs a test of a backup over a slow connection that lasts longer than that, with a checkpoint at that point. Also needs one of the S3 servers. |
