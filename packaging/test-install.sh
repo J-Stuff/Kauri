@@ -38,6 +38,7 @@ case "$new" in
     }
     install() { msi /i "$1"; }
     remove() { msi /x "$new"; }
+    window="$(dirname "$kauri")/window/kauri-gui.exe"
     ;;
 esac
 
@@ -75,7 +76,13 @@ first=$("$kauri" backups disk | grep -oE '\b[0-9a-f]{32}\b' | head -n 1)
 
 step "Upgrade"
 old_version=$("$kauri" version)
+if [ -n "${window:-}" ] && [ -e "$window" ]; then
+  "$window" & # an upgrade must work while someone has it open
+  sleep 5
+  kill -0 $! || fail "the window doesn't stay open"
+fi
 install "$new"
+[ -z "${window:-}" ] || [ -e "$window" ] || fail "the window isn't there"
 wait_until_ready
 "$kauri" version
 [ "$("$kauri" version)" != "$old_version" ] || fail "the program wasn't replaced"
@@ -129,6 +136,7 @@ before=$(target_files)
 cp "$kauri" ./kauri-alone.exe
 remove
 [ ! -e "$kauri" ] || fail "$kauri is still there"
+[ -z "${window:-}" ] || [ ! -e "$(dirname "$window")" ] || fail "the window is still there"
 if [ -d /run/systemd/system ]; then
   ! systemctl is-active kauri || fail "the service is still running"
 elif [[ "$new" = *.msi ]]; then

@@ -78,6 +78,7 @@ jobs:
           kauri_${VERSION}_linux_arm64.cdx.json
           kauri_${VERSION}_windows_amd64.cdx.json
           kauri-gui_${VERSION}_linux_amd64.cdx.json
+          kauri-gui_${VERSION}_windows_amd64.cdx.json
           EOF
           ) <(printf '%s\n' * | sort)
           sha256sum -- * > SHA256SUMS
@@ -132,8 +133,9 @@ jobs:
           | Fedora, Red Hat or similar, Intel or AMD | `x86_64.rpm` |
           | Fedora, Red Hat or similar, ARM | `aarch64.rpm` |
 
-          `kauri-gui` is the window, for Linux on Intel or AMD only. Install it
-          together with `kauri`.
+          On Windows, Kauri's window comes with it: open **Kauri** in the Start menu.
+          On Linux it's `kauri-gui`, for Intel or AMD only. Install that together with
+          `kauri`.
 
           The installers aren't signed, so Windows warns about an unknown
           publisher. You can check that a file was made by a workflow in this

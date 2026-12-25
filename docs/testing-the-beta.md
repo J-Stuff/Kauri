@@ -17,7 +17,8 @@ from before you install it.
 `.msi` file. There is one for all of them. It isn't signed, so Windows warns about
 an unknown publisher. To go on, choose **More info**, then **Run anyway**. If you'd
 rather not, stop here: that's a sensible choice for unsigned software. Then open a
-new prompt with **Run as administrator** and use it for the commands below.
+new prompt with **Run as administrator** and use it for the commands below. **Kauri**
+in the Start menu opens the window.
 
 On Windows 11, **Smart App Control** may block Kauri completely, without a way to
 allow only this program. To see whether it is on, open **Windows Security**, then
@@ -35,22 +36,22 @@ Fedora 45 and later may refuse the package because it isn't signed. If you accep
 that, install it with `sudo rpm -U --nosignature ./kauri-VERSION.x86_64.rpm`. This
 skips the signature check for this one package only.
 
-**The window, on Linux only:** install `kauri-gui` the same way, together with
-`kauri`. It needs an Intel or AMD processor, and Debian 12, Ubuntu 24.04, a recent
-Fedora or something newer. It can do the steps below too, except those in part 4
-that need a prompt.
+**The window on Linux:** install `kauri-gui` the same way, together with `kauri`. It
+needs an Intel or AMD processor, and Debian 12, Ubuntu 24.04, a recent Fedora or
+something newer.
 
 `rpm` doesn't install what the window needs. So on Fedora 45 and later, first run
 `sudo dnf install polkit qt6-qtbase-gui`, and then
 `sudo rpm -U --nosignature ./kauri-VERSION.x86_64.rpm ./kauri-gui-VERSION.x86_64.rpm`.
 
 `kauri status` shows whether the service is running. On Linux, put `sudo` in front
-of every `kauri` command.
+of every `kauri` command. The window can do the steps below too, except those in
+part 4 that need a prompt.
 
-**From the first beta:** install the new version over the old one. Your settings,
-keys and backups stay. If a recovery kit is for S3 storage, save a new one with
-`kauri repo kit NAME --kit FILE`: the old one has a command without your S3 keys,
-which doesn't work.
+**From an earlier beta:** install the new version over the old one. Your settings,
+keys and backups stay. If a recovery kit from 0.1.0-beta.1 is for S3 storage, save a
+new one with `kauri repo kit NAME --kit FILE`: the old one has a command without your
+S3 keys, which doesn't work.
 
 ### Check the download
 
@@ -162,8 +163,10 @@ service's log, after taking out anything private, such as names of folders:
 
 ## Not tested yet
 
-- the window (`kauri-gui`) by people: only automatic tests have used it, and none
-  on a real desktop with a screen reader
+- the window by people: only automatic tests have used it, and none with a screen
+  reader
+- the window on Windows with its question for approval (UAC), over Remote Desktop, on
+  more than one screen, or by someone who isn't an administrator
 - S3 storage from a cloud provider, such as Amazon S3 or Backblaze B2: only the
   servers VersityGW and MinIO, on the same computer
 - file shares on a real NAS: only Windows' own server and Samba, on the same

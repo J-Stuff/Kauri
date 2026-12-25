@@ -8,7 +8,7 @@ the standard `kopia` tool and your recovery key.
 
 ## Status: beta
 
-**Only use Kauri for data that you have another copy of.** The first beta is on
+**Only use Kauri for data that you have another copy of.** The betas are on
 the [releases page](https://github.com/J-Stuff/Kauri/releases).
 [Testing the beta](docs/testing-the-beta.md) explains how to install it and try
 it safely, and lists what hasn't been tested.
@@ -153,11 +153,15 @@ names of folders.
 
 ### The window
 
-On Linux there is also a window, in the package `kauri-gui`. It shows how the jobs
-are doing, starts them, restores files, also with only a recovery kit, and sets up
-backups. It needs an Intel or AMD processor, and Qt 6.4 or later, such as in
-Debian 12, Ubuntu 24.04 and Fedora. For everything else, such as leaving files out,
-use the command line. There is no installer with it for Windows yet.
+There is also a window. It shows how the jobs are doing, starts them, restores
+files, also with only a recovery kit, and sets up backups. For everything else, such
+as leaving files out, use the command line.
+
+On Windows, the installer puts it in the Start menu as Kauri. To leave it out, such
+as on a server without a desktop, install with
+`msiexec /i FILE.msi ADDLOCAL=Kauri`. On Linux, it's the package `kauri-gui`, which
+needs an Intel or AMD processor, and Qt 6.4 or later, such as in Debian 12, Ubuntu
+24.04 and Fedora.
 
 The window never has administrator rights itself. For each thing that needs them,
 it starts one `kauri` command, and an administrator has to approve that. The
@@ -208,6 +212,9 @@ go test -tags qt ./cmd/kauri-gui
 go test -tags qt ./cmd/kauri-gui -args -pictures=FOLDER
 ```
 
+On Windows, `packaging/get-qt.sh FOLDER` downloads Qt and the right compiler, and
+prints the variables that Go needs for them.
+
 The tests don't open windows on your screen. The last command saves pictures of
 each one. To try the window without installing Kauri, start it with
 `-test-kauri PATH`, the full path of a `kauri` program. That runs commands without
@@ -221,14 +228,19 @@ needs [go-licenses](https://github.com/google/go-licenses),
 [nfpm](https://nfpm.goreleaser.com) for the `.deb` and `.rpm` packages or
 [WiX 5](https://wixtoolset.org) for the `.msi`, which can only be built on
 Windows. CI installs, upgrades and uninstalls them with
-`packaging/test-install.sh`. `packaging/build-gui.sh VERSION` makes the packages of
-the window for Linux.
+`packaging/test-install.sh`.
+
+`packaging/build-gui.sh VERSION` makes the packages of the window for Linux.
+`packaging/build-gui-windows.sh VERSION` makes the window for Windows with the files
+of Qt that it needs, which `build.sh` then puts in the `.msi`. Those are exactly as
+the Qt project published them: [QT-NOTICE.txt](packaging/QT-NOTICE.txt) has their
+license and source.
 
 Pushing a tag such as `v0.1.0-beta.1` publishes a pre-release: `.deb` and `.rpm`
 packages for Intel and AMD (`amd64`) and for ARM (`arm64`), the window for Linux on
-`amd64` only, and an `.msi` for `amd64`, which Windows 11 on ARM can run too. A
-`.cdx.json` file for each program lists the Go modules in it, in the CycloneDX
-format. The packages aren't signed. GitHub records which workflow run and commit
+`amd64` only, and an `.msi` with the window for `amd64`, which Windows 11 on ARM can
+run too. A `.cdx.json` file for each program lists the Go modules in it, in the
+CycloneDX format. The packages aren't signed. GitHub records which workflow run and commit
 each file came from;
 [Testing the beta](docs/testing-the-beta.md#check-the-download) explains how to
 check that.

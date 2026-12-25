@@ -1,0 +1,36 @@
+Kauri's window for Windows uses Qt 6.12.1.
+
+Qt is Copyright (C) The Qt Company Ltd. and other contributors. It is free
+software under the GNU Lesser General Public License, version 3: see
+LICENSES\LGPL-3.0-only.txt and LICENSES\GPL-3.0-only.txt in this folder. Qt comes
+with no warranty.
+
+These files are Qt. They are exactly as the Qt project published them:
+
+  window\Qt6Core.dll
+  window\Qt6Gui.dll
+  window\Qt6Widgets.dll
+  window\platforms\qwindows.dll
+
+You may change Qt and use your own version with Kauri: put your files in the
+place of these. You may also take the window apart to find faults in such a
+change.
+
+Qt's source code, as these files were made from it:
+
+  https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz
+  SHA-256: cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53
+
+If it isn't there any more, ask for it at https://github.com/J-Stuff/Kauri.
+
+Qt has code from others in it. Each folder in "source" has a
+qt_attribution.json file that says what it is and who made it, next to its
+license. Licenses that aren't there are in LICENSES.
+
+These files come with the compiler that Qt was made with:
+
+  window\libgcc_s_seh-1.dll and window\libstdc++-6.dll
+    GNU General Public License, version 3, with the GCC Runtime Library
+    Exception: see gcc\COPYING3 and gcc\COPYING.RUNTIME
+  window\libwinpthread-1.dll
+    see winpthreads\COPYING

@@ -6,7 +6,8 @@
 #
 # Puts installers and a list of the Go modules in the program in dist/. VERSION is
 # like 0.1.0 or 0.1.0-beta.1. Needs go-licenses, cyclonedx-gomod, and nfpm for
-# Linux or WiX 5 for Windows, which only runs there.
+# Linux or WiX 5 for Windows, which only runs there. For Windows, first put the
+# window in window/ with build-gui-windows.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -40,5 +41,6 @@ else
   # An MSI version is only numbers, so 0.1.0-beta.1 becomes 0.1.0. Betas can
   # still replace each other.
   wix build packaging/kauri.wxs -arch x64 -define "Version=${VERSION%%-*}" \
-    -bindpath "build=$(cygpath -w "$BUILD")" -pdbtype none -out "dist/kauri_${VERSION}_$GOARCH.msi"
+    -bindpath "build=$(cygpath -w "$BUILD")" -bindpath "window=$(cygpath -w "$PWD/window")" \
+    -bindpath "packaging=$(cygpath -w "$PWD/packaging")" -pdbtype none -out "dist/kauri_${VERSION}_$GOARCH.msi"
 fi

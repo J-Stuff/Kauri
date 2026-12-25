@@ -79,7 +79,9 @@ jobs:
     container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
     timeout-minutes: 45
     env:
-      GOFLAGS: -buildvcs=false # the checkout belongs to another user
+      # The checkout belongs to another user. The packages are built with -trimpath,
+      # and without it here Qt's bindings would be compiled twice.
+      GOFLAGS: -buildvcs=false -trimpath
     steps:
       - name: Install Qt
         run: |
@@ -267,8 +269,69 @@ jobs:
         if: matrix.kind == 'msi'
         run: packaging/test-install.sh "beta1/$OLD" dist/*.msi
 
+  # Windows has no Qt of its own, so the installer brings it. The window for Linux
+  # says more about the steps.
+  gui-windows:
+    name: Window (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GOFLAGS: -trimpath # as in the gui job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ github.ref_type != 'tag' }}
+      - name: Install go-licenses and cyclonedx-gomod
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
+      - name: Download Qt
+        timeout-minutes: 15
+        run: |
+          packaging/get-qt.sh "$RUNNER_TEMP/qt" | tee -a "$GITHUB_ENV"
+          cygpath -w "$RUNNER_TEMP/qt/mingw/bin" >> "$GITHUB_PATH"
+          cygpath -w "$RUNNER_TEMP/qt/qt/bin" >> "$GITHUB_PATH"
+      - name: go vet
+        run: go vet -tags qt ./cmd/kauri-gui
+      - name: go test
+        run: |
+          mkdir pictures
+          go test -v -tags qt ./cmd/kauri-gui -args "-pictures=$(cygpath -m "$PWD")/pictures"
+      - name: go-licenses
+        env:
+          ALLOWED: MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,Zlib,BSD-0-Clause,Unlicense,CC0-1.0,LGPL-3.0,GPL-3.0,AGPL-3.0
+        run: |
+          GOROOT=$(go env GOROOT) GOFLAGS=-tags=qt \
+            go-licenses check ./cmd/kauri-gui --allowed_licenses="$ALLOWED"
+      # Not named installers-*, which a release publishes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gui-pictures-windows
+          path: pictures/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Build
+        run: packaging/build-gui-windows.sh "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-windows
+          path: window/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-gui-windows-amd64
+          path: dist/
+          if-no-files-found: error
+
   windows:
     name: Installers (Windows)
+    needs: gui-windows
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -286,6 +349,10 @@ jobs:
           go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
           dotnet tool install wix --version 5.0.2 --tool-path "$RUNNER_TEMP/wix"
           cygpath -w "$RUNNER_TEMP/wix" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: window-windows
+          path: window
       - name: Build
         run: |
           packaging/build.sh "$OLD_VERSION" windows amd64
@@ -294,6 +361,17 @@ jobs:
       - name: Try the .msi
         timeout-minutes: 15 # less than the job, which would leave no log
         run: packaging/test-install.sh old/*.msi dist/*.msi
+      - name: Try the window
+        timeout-minutes: 5
+        shell: powershell
+        run: packaging\test-install-gui.ps1 pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: window-pictures-windows
+          path: pictures/
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-windows
@@ -329,6 +407,17 @@ jobs:
       - name: Try the .msi
         timeout-minutes: 15 # less than the job, which would leave no log
         run: packaging/test-install.sh old/*.msi dist/*.msi
+      - name: Try the window
+        timeout-minutes: 5
+        shell: powershell
+        run: packaging\test-install-gui.ps1 pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: window-pictures-windows-11-arm
+          path: pictures/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Apart from the test above and in small steps, because an earlier version of
   # this took the whole machine down. Then only the steps say how far it got.
